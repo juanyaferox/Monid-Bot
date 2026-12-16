@@ -1,0 +1,392 @@
+"""The Monid tools, with spending guards.
+
+The specs are plain JSON Schema ({name, description, parameters}); the MCP server
+serves them to Claude Code and Antigravity. Every finished run is appended to a
+ledger file, so spending is tracked across processes (each question the bot asks
+starts a fresh MCP server) and you get a cost log.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from .config import Settings
+from .monid import TERMINAL_STATUSES, MonidClient, MonidError, describe_price, run_cost_usd
+
+INPUT_PARTS = ("body", "queryParams", "pathParams")
+
+_INPUT_DESCRIPTION = (
+    "Endpoint input, split by where each parameter goes, following the schema from "
+    "monid_inspect: {\"body\": {...}, \"queryParams\": {...}, \"pathParams\": {...}}. "
+    "Include only the parts the endpoint uses."
+)
+
+READ_ONLY = {"monid_discover", "monid_inspect", "monid_get_run", "monid_balance"}
+
+
+def tool_specs(simple_schemas: bool = False) -> list[dict]:
+    """simple_schemas=True passes `input` as a JSON string, for clients that reject free-form objects."""
+    if simple_schemas:
+        input_schema: dict = {"type": "string", "description": _INPUT_DESCRIPTION + " Pass it as a JSON-encoded string."}
+    else:
+        free_form = {"type": "object", "additionalProperties": True}
+        input_schema = {
+            "type": "object",
+            "description": _INPUT_DESCRIPTION,
+            "properties": {
+                "body": {**free_form, "description": "Request body fields (input.body schema)."},
+                "queryParams": {**free_form, "description": "URL query parameters (input.queryParams schema)."},
+                "pathParams": {**free_form, "description": "URL path parameters (input.pathParams schema)."},
+            },
+        }
+    return [
+        {
+            "name": "monid_discover",
+            "description": (
+                "Search Monid's catalog of paid data and AI endpoints in natural language "
+                "(e.g. 'amazon product prices', 'linkedin company profile', 'google maps reviews'). "
+                "Returns matching endpoints with provider, endpoint path, description, price and tags. Free."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "A few words describing the data or action needed."},
+                    "limit": {"type": "integer", "description": "Max results, 1-40 (default 8)."},
+                },
+                "required": ["query"],
+            },
+        },
+        {
+            "name": "monid_inspect",
+            "description": (
+                "Get one endpoint's input schema (body / queryParams / pathParams), exact price and "
+                "operator notes. Call before monid_run so the input matches. Free."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "provider": {"type": "string", "description": "Provider slug from monid_discover, e.g. 'apify'."},
+                    "endpoint": {"type": "string", "description": "Endpoint path from monid_discover, e.g. '/apidojo/tweet-scraper'."},
+                },
+                "required": ["provider", "endpoint"],
+            },
+        },
+        {
+            "name": "monid_run",
+            "description": (
+                "Run an endpoint and return its structured result. COSTS MONEY from the user's Monid wallet: "
+                "keep result counts small unless asked otherwise, and don't rerun a call you already have results for. "
+                "Waits for async runs to finish."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "provider": {"type": "string", "description": "Provider slug."},
+                    "endpoint": {"type": "string", "description": "Endpoint path."},
+                    "input": input_schema,
+                    "max_cost_usd": {
+                        "type": "number",
+                        "description": "Optional lower spending cap for this run in USD (the bot's own cap still applies).",
+                    },
+                },
+                "required": ["provider", "endpoint"],
+            },
+        },
+        {
+            "name": "monid_get_run",
+            "description": "Get the status and result of an earlier run by its runId (for runs that were still running).",
+            "parameters": {
+                "type": "object",
+                "properties": {"run_id": {"type": "string", "description": "The runId returned by monid_run."}},
+                "required": ["run_id"],
+            },
+        },
+        {
+            "name": "monid_balance",
+            "description": "Get the Monid wallet balance, funds held for in-flight runs, and this session's spending. Free.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    ]
+
+
+class Ledger:
+    """Append-only JSONL log of finished runs: what each one cost, per bot session."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+
+    def entries(self) -> list[dict]:
+        if not self.path.is_file():
+            return []
+        out = []
+        for line in self.path.read_text(encoding="utf-8").splitlines():
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+        return out
+
+    def spent(self, session: str) -> float:
+        return sum(float(e.get("costUsd") or 0) for e in self.entries() if e.get("session") == session)
+
+    def find(self, run_id: str) -> dict | None:
+        return next((e for e in self.entries() if e.get("runId") == run_id), None)
+
+    def record(self, entry: dict) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+EventFn = Callable[[str, dict], None]
+
+
+@dataclass
+class MonidToolbox:
+    client: MonidClient
+    settings: Settings
+    session_id: str = "session"
+    call_prefix: str = ""          # makes idempotency keys unique per process
+    on_event: EventFn | None = None
+    ledger: Ledger | None = None
+    _inspected: dict[tuple[str, str], dict] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if self.ledger is None:
+            self.ledger = Ledger(Path(self.settings.output_dir) / "ledger.jsonl")
+
+    @property
+    def spent(self) -> float:
+        return self.ledger.spent(self.session_id)
+
+    @property
+    def remaining_budget(self) -> float:
+        return max(0.0, self.settings.session_budget - self.spent)
+
+    def execute(self, name: str, args: dict, call_id: str = "") -> tuple[str, bool]:
+        """Run one tool call. Returns (result_text, is_error)."""
+        handler = {
+            "monid_discover": self._discover,
+            "monid_inspect": self._inspect,
+            "monid_run": self._run,
+            "monid_get_run": self._get_run,
+            "monid_balance": self._balance,
+        }.get(name)
+        if handler is None:
+            return _dump({"error": f"Unknown tool '{name}'."}), True
+        try:
+            result = handler(args or {}, call_id)
+            return _dump(result), bool(isinstance(result, dict) and result.get("error"))
+        except MonidError as e:
+            return _dump(e.to_dict()), True
+        except (KeyError, TypeError, ValueError) as e:
+            return _dump({"error": f"Bad arguments for {name}: {e}"}), True
+
+    # -- tools ---------------------------------------------------------------------
+
+    def _discover(self, args: dict, _call_id: str) -> dict:
+        query = str(args["query"]).strip()
+        data = self.client.discover(query, limit=int(args.get("limit") or 8))
+        results = [{
+            "provider": r.get("provider"),
+            "endpoint": r.get("endpoint"),
+            "description": _clip(r.get("description", ""), 300),
+            "price": describe_price(r.get("price")),
+            "tags": r.get("tags", []),
+            "score": round(r["score"], 3) if isinstance(r.get("score"), (int, float)) else None,
+        } for r in data.get("results", [])]
+        return {"query": query, "count": len(results), "results": results}
+
+    def _inspect(self, args: dict, _call_id: str) -> dict:
+        info = self._inspect_cached(str(args["provider"]), str(args["endpoint"]))
+        out = {k: info.get(k) for k in ("provider", "endpoint", "method", "description", "docUrl", "tags") if info.get(k)}
+        if info.get("summary"):
+            out["summary"] = _clip(info["summary"], 1500)
+        out["price"] = describe_price(info.get("price"))
+        if isinstance(info.get("price"), dict) and info["price"].get("notes"):
+            out["priceNotes"] = info["price"]["notes"]
+        if info.get("notes"):
+            out["notes"] = info["notes"]
+        schema = info.get("input") or {}
+        schema_text = json.dumps(schema, ensure_ascii=False)
+        out["input"] = schema if len(schema_text) <= 10000 else schema_text[:10000] + "... [schema truncated]"
+        parts = [p for p in INPUT_PARTS if p in schema]
+        out["howToCall"] = "Call monid_run with input={" + ", ".join(f'"{p}": {{...}}' for p in parts) + "}"
+        return out
+
+    def _run(self, args: dict, call_id: str) -> dict:
+        provider, endpoint = str(args["provider"]), str(args["endpoint"])
+        run_input = self._normalize_input(provider, endpoint, args.get("input"))
+
+        remaining = self.remaining_budget
+        if remaining <= 0:
+            return {"error": f"The session budget of ${self.settings.session_budget:.2f} is used up. "
+                             "Tell the user; they can raise MONID_SESSION_BUDGET or start a new session."}
+        cap = self.settings.max_cost_per_run
+        if isinstance(args.get("max_cost_usd"), (int, float)) and args["max_cost_usd"] >= 0:
+            cap = min(cap, float(args["max_cost_usd"]))
+        max_cost = round(min(cap, remaining), 6)
+
+        self._emit("run_start", {"provider": provider, "endpoint": endpoint, "max_cost": max_cost})
+        key = _idempotency_key(self.session_id, f"{self.call_prefix}{call_id}") if call_id else None
+        run = self.client.run(provider, endpoint, run_input, max_cost=max_cost, idempotency_key=key)
+        if run.get("status") not in TERMINAL_STATUSES:
+            run = self.client.wait_for_run(
+                run["runId"], timeout=self.settings.run_timeout,
+                on_poll=lambda r, t: self._emit("run_poll", {"runId": r.get("runId"), "status": r.get("status"), "elapsed": t}),
+            )
+        return self._finish(run)
+
+    def _get_run(self, args: dict, _call_id: str) -> dict:
+        run = self.client.get_run(str(args["run_id"]))
+        known = self.ledger.find(run.get("runId", ""))
+        if known:  # already counted; just show the result again
+            return self._summarize(run, float(known.get("costUsd") or 0), self._save(run))
+        return self._finish(run)
+
+    def _balance(self, _args: dict, _call_id: str) -> dict:
+        data = self.client.balance()
+        data["sessionSpentUsd"] = round(self.spent, 6)
+        data["sessionBudgetRemainingUsd"] = round(self.remaining_budget, 6)
+        data["maxCostPerRunUsd"] = self.settings.max_cost_per_run
+        return data
+
+    # -- internals -----------------------------------------------------------------
+
+    def _inspect_cached(self, provider: str, endpoint: str) -> dict:
+        key = (provider, endpoint)
+        if key not in self._inspected:
+            self._inspected[key] = self.client.inspect(provider, endpoint)
+        return self._inspected[key]
+
+    def _normalize_input(self, provider: str, endpoint: str, raw: Any) -> dict:
+        if raw is None or raw == "":
+            return {}
+        if isinstance(raw, str):
+            raw = json.loads(raw)
+        if not isinstance(raw, dict):
+            raise ValueError("input must be an object like {\"body\": {...}, \"queryParams\": {...}}")
+        if all(k in INPUT_PARTS for k in raw):
+            return {k: v for k, v in raw.items() if v not in (None, {}, "")}
+        # Flat parameters: put them where the endpoint's schema says they go.
+        known = {k: v for k, v in raw.items() if k in INPUT_PARTS}
+        flat = {k: v for k, v in raw.items() if k not in INPUT_PARTS}
+        schema = (self._inspected.get((provider, endpoint)) or {}).get("input") or {}
+        target = "queryParams" if ("queryParams" in schema and "body" not in schema) else "body"
+        known[target] = {**(known.get(target) or {}), **flat}
+        return known
+
+    def _finish(self, run: dict) -> dict:
+        status = run.get("status", "UNKNOWN")
+        saved_to = self._save(run)
+        if status in TERMINAL_STATUSES:
+            cost = run_cost_usd(run)
+            self.ledger.record({
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "session": self.session_id, "runId": run.get("runId"),
+                "provider": run.get("provider"), "endpoint": run.get("endpoint"), "status": status,
+                "providerHttpStatus": (run.get("providerResponse") or {}).get("httpStatus"),
+                "costUsd": round(cost, 6), "savedTo": saved_to,
+            })
+        else:
+            cost = 0.0
+        summary = self._summarize(run, cost, saved_to)
+        self._emit("run_end", summary)
+        return summary
+
+    def _summarize(self, run: dict, cost: float, saved_to: str | None) -> dict:
+        status = run.get("status", "UNKNOWN")
+        provider_resp = run.get("providerResponse") or {}
+        out: dict[str, Any] = {"runId": run.get("runId"), "status": status,
+                               "provider": run.get("provider"), "endpoint": run.get("endpoint")}
+        if provider_resp.get("httpStatus") is not None:
+            out["providerHttpStatus"] = provider_resp["httpStatus"]
+        if provider_resp.get("error"):
+            out["providerError"] = _clip(json.dumps(provider_resp["error"], ensure_ascii=False), 1500)
+        if run.get("reason"):
+            out["reason"] = run["reason"]
+        if run.get("billedUnits") is not None:
+            out["billedUnits"] = run["billedUnits"]
+        out["costUsd"] = round(cost, 6)
+        out["sessionSpentUsd"] = round(self.spent, 6)
+        if status not in TERMINAL_STATUSES:
+            out["note"] = "Run is still in progress. Call monid_get_run with this runId later."
+            return out
+        if status == "COMPLETED" and provider_resp.get("httpStatus", 200) >= 400:
+            out["note"] = ("The provider returned no usable data (not charged). That doesn't mean the data "
+                           "doesn't exist: consider another endpoint that fits.")
+        text, truncated, total = _render_output(run.get("output"), self.settings.max_result_chars)
+        out["output"] = text
+        if truncated:
+            out["outputTruncated"] = True
+            if total is not None:
+                out["outputItemsTotal"] = total
+        if saved_to:
+            out["fullOutputSavedTo"] = saved_to
+        return out
+
+    def _save(self, run: dict) -> str | None:
+        run_id = run.get("runId")
+        if not run_id or run.get("output") is None:
+            return None
+        try:
+            directory = Path(self.settings.output_dir)
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / f"{re.sub(r'[^A-Za-z0-9_-]', '_', str(run_id))}.json"
+            clean = {k: v for k, v in run.items() if not k.startswith("_")}
+            path.write_text(json.dumps(clean, indent=2, ensure_ascii=False), encoding="utf-8")
+            return str(path)
+        except OSError:
+            return None
+
+    def _emit(self, kind: str, data: dict) -> None:
+        if self.on_event:
+            self.on_event(kind, data)
+
+
+def _render_output(output: Any, limit: int) -> tuple[Any, bool, int | None]:
+    """Fit run output into `limit` characters. Lists keep whole items."""
+    text = json.dumps(output, ensure_ascii=False, default=str)
+    if len(text) <= limit:
+        return output, False, None
+
+    def fit(items: list, budget: int) -> list:
+        kept, used = [], 0
+        for item in items:
+            size = len(json.dumps(item, ensure_ascii=False, default=str)) + 1
+            if used + size > budget:
+                break
+            kept.append(item)
+            used += size
+        return kept
+
+    if isinstance(output, list):
+        kept = fit(output, limit - 2)
+        if kept:
+            return kept, True, len(output)
+    if isinstance(output, dict):  # common shape: {"items": [...]} plus a little metadata
+        list_keys = [k for k, v in output.items() if isinstance(v, list)]
+        if len(list_keys) == 1:
+            key = list_keys[0]
+            overhead = len(text) - len(json.dumps(output[key], ensure_ascii=False, default=str))
+            kept = fit(output[key], limit - overhead)
+            if kept:
+                return {**output, key: kept}, True, len(output[key])
+    return text[:limit] + " ...[truncated]", True, None
+
+
+def _idempotency_key(session_id: str, call_id: str) -> str:
+    return re.sub(r"[^\x20-\x7E]", "_", f"monid-bot:{session_id}:{call_id}")[:255]
+
+
+def _clip(text: Any, n: int) -> str:
+    s = str(text or "")
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def _dump(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, default=str)

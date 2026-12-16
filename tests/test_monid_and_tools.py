@@ -1,0 +1,164 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from monid_bot.config import Settings
+from monid_bot.monid import MonidClient, MonidError, describe_price, run_cost_usd
+from monid_bot.tools import MonidToolbox, tool_specs
+
+from fakes import GOOD_KEY, FakeMonid
+
+
+class MonidClientTest(unittest.TestCase):
+    def setUp(self):
+        self.server = FakeMonid().__enter__()
+        self.client = MonidClient(GOOD_KEY, self.server.url)
+        self.client.poll_interval = 0.01
+
+    def tearDown(self):
+        self.server.__exit__(None, None, None)
+
+    def test_discover_and_inspect(self):
+        data = self.client.discover("company info", limit=100)
+        self.assertEqual(data["count"], 2)
+        self.assertEqual(self.server.requests[-1]["body"], {"query": "company info", "limit": 40})
+        info = self.client.inspect("pdl", "/company/enrich")
+        self.assertIn("queryParams", info["input"])
+
+    def test_sync_run_sends_max_cost_and_idempotency_key(self):
+        run = self.client.run("pdl", "/company/enrich", {"queryParams": {"website": "stripe.com"}},
+                              max_cost=0.1, idempotency_key="k1")
+        self.assertEqual(run["status"], "COMPLETED")
+        req = self.server.runs()[-1]
+        self.assertEqual(req["body"]["maxCost"], 0.1)
+        self.assertEqual(req["headers"]["idempotency-key"], "k1")
+        self.assertAlmostEqual(run_cost_usd(run), 0.003)
+
+    def test_provider_404_is_a_run_not_an_error(self):
+        run = self.client.run("pdl", "/missing", {})
+        self.assertEqual(run["providerResponse"]["httpStatus"], 404)
+        self.assertEqual(run_cost_usd(run), 0.0)
+
+    def test_errors_raise_with_code(self):
+        with self.assertRaises(MonidError) as ctx:
+            self.client.run("pdl", "/expensive", {}, max_cost=0.1)
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(ctx.exception.error_code, "MAX_COST_EXCEEDED")
+        with self.assertRaises(MonidError) as ctx:
+            MonidClient("wrong", self.server.url).balance()
+        self.assertEqual(ctx.exception.status, 401)
+
+    def test_async_run_is_polled_to_completion(self):
+        run = self.client.run("apify", "/async", {"body": {"maxItems": 2}})
+        self.assertEqual(run["status"], "READY")
+        polls = []
+        done = self.client.wait_for_run(run["runId"], timeout=5, on_poll=lambda r, t: polls.append(r["status"]))
+        self.assertEqual(done["status"], "COMPLETED")
+        self.assertEqual(polls, ["RUNNING"])
+        self.assertAlmostEqual(run_cost_usd(done), 0.004)
+
+    def test_describe_price(self):
+        self.assertEqual(describe_price({"type": "PER_CALL", "amount": {"value": 0.003, "currency": "USD"}}),
+                         "0.003 USD per call")
+        self.assertEqual(describe_price({"type": "PER_RESULT", "amount": {"value": 0.001, "currency": "USD"},
+                                         "flatFee": {"value": 0.002, "currency": "USD"}}),
+                         "0.002 USD + 0.001 USD per result")
+
+
+class ToolboxTest(unittest.TestCase):
+    def setUp(self):
+        self.server = FakeMonid().__enter__()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.settings = Settings(monid_api_key=GOOD_KEY, monid_api_base=self.server.url,
+                                 max_cost_per_run=0.10, session_budget=0.20, output_dir=Path(self.tmp.name),
+                                 max_result_chars=3000)
+        client = MonidClient(GOOD_KEY, self.server.url)
+        client.poll_interval = 0.01
+        self.events = []
+        self.tb = MonidToolbox(client, self.settings, on_event=lambda k, d: self.events.append(k), session_id="s1")
+
+    def tearDown(self):
+        self.server.__exit__(None, None, None)
+        self.tmp.cleanup()
+
+    def call(self, name, args, call_id="c1"):
+        text, is_error = self.tb.execute(name, args, call_id)
+        return json.loads(text), is_error
+
+    def test_flat_input_goes_where_the_schema_says(self):
+        self.call("monid_inspect", {"provider": "pdl", "endpoint": "/company/enrich"})
+        result, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich",
+                                              "input": {"website": "stripe.com"}})
+        self.assertFalse(err)
+        self.assertEqual(result["output"]["echo"], {"queryParams": {"website": "stripe.com"}})
+        self.assertEqual(self.server.runs()[-1]["headers"]["idempotency-key"], "monid-bot:s1:c1")
+
+    def test_json_string_input_is_accepted(self):
+        result, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich",
+                                              "input": json.dumps({"queryParams": {"website": "x.com"}})})
+        self.assertFalse(err)
+        self.assertEqual(result["output"]["echo"], {"queryParams": {"website": "x.com"}})
+
+    def test_budget_caps_max_cost_and_blocks_when_spent(self):
+        self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich", "max_cost_usd": 0.05})
+        self.assertEqual(self.server.runs()[-1]["body"]["maxCost"], 0.05)
+        self.assertAlmostEqual(self.tb.spent, 0.003)
+        self.tb.ledger.record({"session": "s1", "costUsd": 0.147})  # 0.05 left of 0.20
+        self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich"}, "c2")
+        self.assertEqual(self.server.runs()[-1]["body"]["maxCost"], 0.05)
+        self.tb.ledger.record({"session": "s1", "costUsd": 0.05})
+        self.tb.ledger.record({"session": "someone-else", "costUsd": 9})  # other sessions don't count
+        result, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich"}, "c3")
+        self.assertTrue(err)
+        self.assertIn("budget", result["error"])
+
+    def test_get_run_does_not_charge_twice(self):
+        first, _ = self.call("monid_run", {"provider": "apify", "endpoint": "/async"})
+        again, _ = self.call("monid_get_run", {"run_id": first["runId"]})
+        self.assertEqual(again["status"], "COMPLETED")
+        self.assertAlmostEqual(self.tb.spent, 0.004)
+        self.assertEqual(len(self.tb.ledger.entries()), 1)
+
+    def test_async_run_waits_and_tracks_cost(self):
+        result, err = self.call("monid_run", {"provider": "apify", "endpoint": "/async", "input": {"body": {"maxItems": 2}}})
+        self.assertFalse(err)
+        self.assertEqual(result["status"], "COMPLETED")
+        self.assertEqual(len(result["output"]), 2)
+        self.assertAlmostEqual(self.tb.spent, 0.004)
+        self.assertIn("run_poll", self.events)
+
+    def test_big_output_is_trimmed_and_saved(self):
+        result, _ = self.call("monid_run", {"provider": "x", "endpoint": "/big"})
+        self.assertTrue(result["outputTruncated"])
+        self.assertEqual(result["outputItemsTotal"], 200)
+        self.assertLess(len(json.dumps(result["output"])), 3100)
+        saved = json.loads(Path(result["fullOutputSavedTo"]).read_text())
+        self.assertEqual(len(saved["output"]), 200)
+
+    def test_provider_miss_suggests_another_endpoint(self):
+        result, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/missing"})
+        self.assertFalse(err)
+        self.assertEqual(result["providerHttpStatus"], 404)
+        self.assertIn("another endpoint", result["note"])
+        self.assertEqual(result["costUsd"], 0)
+
+    def test_monid_errors_become_tool_errors(self):
+        result, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/expensive"})
+        self.assertTrue(err)
+        self.assertEqual(result["errorCode"], "MAX_COST_EXCEEDED")
+
+    def test_discover_is_compact(self):
+        result, _ = self.call("monid_discover", {"query": "company"})
+        self.assertEqual(result["results"][0]["price"], "0.003 USD per call")
+        self.assertNotIn("hints", json.dumps(result))
+
+    def test_tool_specs_simple_mode_uses_string_input(self):
+        run_spec = next(t for t in tool_specs(simple_schemas=True) if t["name"] == "monid_run")
+        self.assertEqual(run_spec["parameters"]["properties"]["input"]["type"], "string")
+        run_spec = next(t for t in tool_specs() if t["name"] == "monid_run")
+        self.assertEqual(run_spec["parameters"]["properties"]["input"]["type"], "object")
+
+
+if __name__ == "__main__":
+    unittest.main()

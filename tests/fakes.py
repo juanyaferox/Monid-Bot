@@ -1,0 +1,156 @@
+"""Local fake servers for Monid, an OpenAI-compatible API and the Anthropic API."""
+
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Callable
+
+GOOD_KEY = "monid_test_key"
+
+
+class _Server:
+    def __init__(self, handler_fn: Callable[["_Handler"], None]):
+        outer = self
+
+        class Handler(_Handler):
+            def handle_any(self):
+                handler_fn(self)
+
+        self.requests: list[dict] = []
+        Handler.server_ref = outer
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    @property
+    def url(self) -> str:
+        host, port = self.httpd.server_address[:2]
+        return f"http://{host}:{port}"
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+class _Handler(BaseHTTPRequestHandler):
+    server_ref: Any = None
+
+    def log_message(self, *args):  # keep test output clean
+        pass
+
+    def _read(self) -> Any:
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        body = json.loads(raw) if raw else None
+        self.server_ref.requests.append({"method": self.command, "path": self.path,
+                                         "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
+        self.body = body
+        return body
+
+    def send_json(self, status: int, payload: Any, headers: dict | None = None):
+        data = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self._read()
+        self.handle_any()
+
+    def do_POST(self):
+        self._read()
+        self.handle_any()
+
+    def handle_any(self):  # overridden
+        raise NotImplementedError
+
+
+# -- Monid ------------------------------------------------------------------------------
+
+PRICE = {"type": "PER_CALL", "amount": {"value": 0.003, "currency": "USD"}}
+
+
+class FakeMonid(_Server):
+    def __init__(self):
+        self.async_polls: dict[str, int] = {}
+        self.run_counter = 0
+        super().__init__(self._handle)
+
+    def runs(self) -> list[dict]:
+        return [r for r in self.requests if r["path"] == "/v1/run"]
+
+    def _handle(self, h: _Handler):
+        if h.headers.get("Authorization") != f"Bearer {GOOD_KEY}":
+            return h.send_json(401, {"code": 401, "message": "Invalid API key"})
+        path, body = h.path, h.body or {}
+        if path == "/v1/auth/whoami":
+            return h.send_json(200, {"type": "API_KEY", "workspaceId": "org_test"})
+        if path == "/v1/wallet/balance":
+            return h.send_json(200, {"balance": {"value": 4.2, "currency": "USD"}, "held": {"value": 0, "currency": "USD"}})
+        if path == "/v1/discover":
+            return h.send_json(200, {"query": body.get("query"), "count": 2, "results": [
+                {"provider": "pdl", "endpoint": "/company/enrich", "description": "Company firmographics",
+                 "score": 0.91, "tags": ["verified", "no-markup"], "price": PRICE},
+                {"provider": "apify", "endpoint": "/async", "description": "Scraper (async)",
+                 "score": 0.7, "tags": [], "price": {"type": "PER_RESULT", "amount": {"value": 0.001, "currency": "USD"},
+                                                     "flatFee": {"value": 0.002, "currency": "USD"}}},
+            ]})
+        if path == "/v1/inspect":
+            ep = body.get("endpoint")
+            schema = ({"queryParams": {"type": "object", "properties": {"website": {"type": "string"}}}}
+                      if ep == "/company/enrich" else
+                      {"body": {"type": "object", "properties": {"maxItems": {"type": "number"}}}, "bodyType": "json"})
+            return h.send_json(200, {"id": "insp1", "provider": body.get("provider"), "endpoint": ep, "method": "GET",
+                                     "description": "desc", "input": schema, "price": PRICE, "notes": ["be nice"],
+                                     "tags": ["verified"], "hints": {"x": "curl ..."}})
+        if path == "/v1/run":
+            self.run_counter += 1
+            run_id = f"RUN{self.run_counter}"
+            ep = body.get("endpoint")
+            base = {"runId": run_id, "provider": body.get("provider"), "endpoint": ep, "price": PRICE,
+                    "createdAt": "2026-12-17T00:00:00Z"}
+            if ep == "/company/enrich":
+                return h.send_json(200, {**base, "status": "COMPLETED",
+                                         "output": {"name": "Stripe", "employees": 8000, "echo": body.get("input")},
+                                         "providerResponse": {"httpStatus": 200},
+                                         "billing": {"actualCost": {"value": 3000, "unit": "MICRO_DOLLAR", "currency": "USD"},
+                                                     "reportedCost": {"value": 3000, "unit": "MICRO_DOLLAR", "currency": "USD"}},
+                                         "billedUnits": 1})
+            if ep == "/missing":
+                return h.send_json(404, {**base, "status": "COMPLETED", "output": None,
+                                         "providerResponse": {"httpStatus": 404, "error": {"message": "No match"}},
+                                         "billing": {"actualCost": {"value": 0, "unit": "MICRO_DOLLAR", "currency": "USD"}},
+                                         "billedUnits": 0})
+            if ep == "/expensive":
+                return h.send_json(400, {"code": 400, "errorCode": "MAX_COST_EXCEEDED",
+                                         "message": "Estimated cost 0.5 exceeds maxCost 0.1"})
+            if ep == "/big":
+                items = [{"i": i, "text": "x" * 200} for i in range(200)]
+                return h.send_json(200, {**base, "status": "COMPLETED", "output": items,
+                                         "providerResponse": {"httpStatus": 200},
+                                         "cost": {"value": 0.05, "currency": "USD"}, "billedUnits": 200})
+            if ep == "/async":
+                self.async_polls[run_id] = 0
+                return h.send_json(202, {**base, "status": "READY"})
+            return h.send_json(404, {"code": 404, "message": f"Unknown endpoint {ep}"})
+        if path.startswith("/v1/runs/"):
+            run_id = path.rsplit("/", 1)[-1]
+            if run_id not in self.async_polls:
+                return h.send_json(404, {"code": 404, "message": "Run not found"})
+            self.async_polls[run_id] += 1
+            base = {"runId": run_id, "provider": "apify", "endpoint": "/async", "price": PRICE}
+            if self.async_polls[run_id] < 2:
+                return h.send_json(200, {**base, "status": "RUNNING", "stoppable": True})
+            return h.send_json(200, {**base, "status": "COMPLETED", "output": [{"title": "post 1"}, {"title": "post 2"}],
+                                     "providerResponse": {"httpStatus": 200},
+                                     "cost": {"value": 0.004, "currency": "USD"}, "billedUnits": 2})
+        return h.send_json(404, {"code": 404, "message": "Not found"})

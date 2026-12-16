@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "monid-bot"
+version = "0.1.0"
+description = "Live data from Monid, answered by your Claude or Gemini subscription"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+# Stdlib only. The models come from the apps you're signed into: Claude Code and/or
+# the Antigravity CLI (agy).
+dependencies = []
+
+[project.scripts]
+monid-bot = "monid_bot.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["monid_bot*"]
