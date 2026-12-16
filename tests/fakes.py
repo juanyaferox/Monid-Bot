@@ -142,6 +142,19 @@ class FakeMonid(_Server):
                 return h.send_json(200, {**base, "status": "COMPLETED", "output": items,
                                          "providerResponse": {"httpStatus": 200},
                                          "cost": {"value": 0.05, "currency": "USD"}, "billedUnits": 200})
+            if ep == "/blocked":
+                return h.send_json(200, {**base, "status": "BLOCKED", "reason": "Workspace budget reached",
+                                         "controls": [{"type": "budget"}]})
+            if ep == "/wrapped":
+                items = [{"i": i, "text": "y" * 200} for i in range(100)]
+                return h.send_json(200, {**base, "status": "COMPLETED", "output": {"total": 100, "items": items},
+                                         "providerResponse": {"httpStatus": 200}, "cost": {"value": 0.01}})
+            if ep == "/one-huge":
+                return h.send_json(200, {**base, "status": "COMPLETED", "output": [{"blob": "z" * 50000}],
+                                         "providerResponse": {"httpStatus": 200}, "cost": {"value": 0.01}})
+            if ep == "/provider-error":
+                return h.send_json(500, {**base, "status": "COMPLETED", "output": None,
+                                         "providerResponse": {"httpStatus": 500, "error": {"message": "upstream down"}}})
             if ep == "/async":
                 self.async_polls[run_id] = 0
                 return h.send_json(202, {**base, "status": "READY"})

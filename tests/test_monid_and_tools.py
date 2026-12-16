@@ -233,6 +233,41 @@ class ToolboxTest(unittest.TestCase):
         self.assertEqual(result["results"][0]["price"], "0.003 USD per call")
         self.assertNotIn("hints", json.dumps(result))
 
+    def test_blocked_and_provider_failures_are_explained(self):
+        blocked, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/blocked"})
+        self.assertFalse(err)
+        self.assertEqual((blocked["status"], blocked["reason"], blocked["costUsd"]),
+                         ("BLOCKED", "Workspace budget reached", 0))
+        self.assertNotIn("fullOutputSavedTo", blocked)
+        failed, _ = self.call("monid_run", {"provider": "pdl", "endpoint": "/provider-error"}, "c2")
+        self.assertEqual(failed["providerHttpStatus"], 500)
+        self.assertIn("upstream down", failed["providerError"])
+        self.assertIn("another endpoint", failed["note"])
+
+    def test_wrapped_lists_and_huge_items_are_trimmed(self):
+        wrapped, _ = self.call("monid_run", {"provider": "x", "endpoint": "/wrapped"})
+        self.assertEqual(wrapped["output"]["total"], 100)
+        self.assertLess(len(wrapped["output"]["items"]), 100)
+        self.assertEqual(wrapped["outputItemsTotal"], 100)
+        self.assertLessEqual(len(json.dumps(wrapped["output"])), 3000)
+        huge, _ = self.call("monid_run", {"provider": "x", "endpoint": "/one-huge"}, "c2")
+        self.assertTrue(huge["output"].endswith(" ...[truncated]"))
+        self.assertEqual(len(huge["output"]), 3000 + len(" ...[truncated]"))
+        self.assertNotIn("outputItemsTotal", huge)
+
+    def test_input_shapes(self):
+        run = lambda inp, cid: self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich", "input": inp}, cid)
+        result, _ = run({"queryParams": {"a": 1}, "website": "x.com"}, "c1")  # mixed, schema not inspected yet
+        self.assertEqual(result["output"]["echo"], {"queryParams": {"a": 1}, "body": {"website": "x.com"}})
+        result, _ = run({"body": {}, "queryParams": None, "pathParams": {"id": 7}}, "c2")  # empty parts dropped
+        self.assertEqual(result["output"]["echo"], {"pathParams": {"id": 7}})
+        result, err = run(["not", "an", "object"], "c3")
+        self.assertTrue(err)
+        self.assertIn("input must be an object", result["error"])
+        result, err = run("{not json", "c4")
+        self.assertTrue(err)
+        self.assertIn("Bad arguments for monid_run", result["error"])
+
     def test_tool_specs_simple_mode_uses_string_input(self):
         run_spec = next(t for t in tool_specs(simple_schemas=True) if t["name"] == "monid_run")
         self.assertEqual(run_spec["parameters"]["properties"]["input"]["type"], "string")
