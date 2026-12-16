@@ -44,6 +44,16 @@ def out(obj):
 if os.environ.get("FAKE_FAIL"):
     print("something went wrong", file=sys.stderr)
     sys.exit(3)
+def replay_if_scripted():
+    """FAKE_LINES: print these lines verbatim (after FAKE_SLEEP seconds) and exit with FAKE_EXIT."""
+    if os.environ.get("FAKE_SLEEP"):
+        import time
+        time.sleep(float(os.environ["FAKE_SLEEP"]))
+    if "FAKE_LINES" in os.environ:
+        for line in json.loads(os.environ["FAKE_LINES"]):
+            print(line if isinstance(line, str) else json.dumps(line), flush=True)
+        sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
+
 TOOL = os.environ.get("FAKE_TOOL", "monid_balance")
 ARGS = json.loads(os.environ.get("FAKE_ARGS", "{}"))
 ANSWER = os.environ.get("FAKE_ANSWER", "Done.")
@@ -58,6 +68,7 @@ if args == ["--version"]:
 record()
 if args[:2] == ["mcp", "add"]:
     sys.exit(0)
+replay_if_scripted()
 config = json.load(open(args[args.index("--mcp-config") + 1]))["mcpServers"]["monid"]
 session = args[args.index("--resume") + 1] if "--resume" in args else "claude-session-1"
 out({"type": "system", "subtype": "init", "session_id": session,
@@ -85,6 +96,7 @@ record()
 if args[:2] == ["mcp", "add"]:
     print("Added MCP server")
     sys.exit(0)
+replay_if_scripted()
 conv = args[args.index("--conversation") + 1] if "--conversation" in args else "agy-conv-1"
 out({"event": "init", "conversation_id": conv, "init": {"tools": ["call_mcp_tool"]}})
 params = {"Arguments": ARGS, "ServerName": "monid", "ToolName": TOOL}

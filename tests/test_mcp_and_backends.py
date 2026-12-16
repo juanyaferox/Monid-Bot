@@ -187,6 +187,55 @@ class BackendTest(Env):
         with self.assertRaisesRegex(BackendError, "not found"):
             self.backend("claude").ask("hi")
 
+    def replay(self, spec, lines, **env):
+        os.environ["FAKE_LINES"] = json.dumps(lines)
+        os.environ.update(env)
+        events = []
+        turn = self.backend(spec).ask("q", lambda k, d: events.append((k, d)))
+        return turn, events
+
+    def test_claude_error_results_and_monid_trouble(self):
+        turn, events = self.replay("claude", [
+            "not json",
+            {"type": "system", "subtype": "init", "session_id": "s9", "mcp_servers": [{"name": "monid", "status": "failed"}]},
+            {"type": "result", "subtype": "error_max_turns", "is_error": True, "session_id": "s9",
+             "errors": ["too many turns"]},
+        ])
+        self.assertFalse(turn.ok)
+        self.assertEqual(turn.text, "(Claude Code stopped: error_max_turns; too many turns)")
+        self.assertEqual(turn.conversation, "s9")
+        self.assertEqual(events, [("notice", {"message": "Monid MCP server status: failed"})])
+        _, events = self.replay("claude", [{"type": "system", "subtype": "init", "session_id": "s", "mcp_servers": []},
+                                           {"type": "result", "subtype": "success", "result": "ok"}])
+        self.assertEqual(events, [("notice", {"message": "Monid MCP server status: missing"})])
+
+    def test_gemini_failures_and_other_tools(self):
+        step = {"conversation_id": "c7", "step_type": "tool", "tool_name": "read_file",
+                "tool_info": {"parameters": {"Path": "/x"}, "output": "1 line"}}
+        turn, events = self.replay("gemini", [
+            {"event": "init", "conversation_id": "c7"},
+            {"event": "step_update", "step_update": {**step, "state": "ACTIVE"}},
+            {"event": "step_update", "step_update": {**step, "state": "DONE"}},
+            {"event": "step_update", "step_update": {"conversation_id": "c7", "step_type": "agent_response",
+                                                     "state": "DONE"}},
+            {"event": "step_update", "step_update": {
+                "conversation_id": "c7", "step_type": "tool", "tool_name": "call_mcp_tool", "state": "ERROR",
+                "tool_info": {"parameters": {"ToolName": "monid_run", "Arguments": {}}, "output": "boom"}}},
+            {"event": "result", "result": {"conversation_id": "c7", "status": "FAILED", "error": "quota"}},
+        ])
+        self.assertFalse(turn.ok)
+        self.assertEqual(turn.text, "(Antigravity stopped: FAILED quota)")
+        self.assertEqual(turn.conversation, "c7")
+        self.assertEqual(events, [("tool_start", {"name": "read_file", "arguments": {"Path": "/x"}}),
+                                  ("tool_end", {"content": "boom", "is_error": True})])
+
+    def test_no_result_and_timeouts_raise(self):
+        with self.assertRaisesRegex(BackendError, "exited with code 4: no output"):
+            self.replay("claude", ["noise"], FAKE_EXIT="4")
+        self.settings.turn_timeout = 0.5
+        with self.assertRaisesRegex(BackendError, "timed out after"):
+            self.replay("claude", [], FAKE_SLEEP="5")
+
     def test_backend_classes(self):
         self.assertIsInstance(self.backend("claude"), ClaudeBackend)
         self.assertIsInstance(self.backend("antigravity"), GeminiBackend)
