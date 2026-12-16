@@ -24,25 +24,32 @@ DEFAULT_ENV_FILE = CONFIG_DIR / "config.env"
 def load_dotenv(path: str | os.PathLike, override: bool = False) -> dict[str, str]:
     """Load KEY=VALUE lines into os.environ (existing variables win unless override=True)."""
     p = Path(path)
-    loaded: dict[str, str] = {}
     if not p.is_file():
-        return loaded
-    for raw in p.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
+        return {}
+    loaded: dict[str, str] = {}
+    for line in p.read_text(encoding="utf-8").splitlines():
+        pair = _parse_env_line(line)
+        if pair is None:
             continue
-        if line.startswith("export "):
-            line = line[len("export "):].lstrip()
-        key, _, value = line.partition("=")
-        key, value = key.strip(), value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        elif " #" in value:
-            value = value.split(" #", 1)[0].rstrip()
+        key, value = pair
         loaded[key] = value
         if override or key not in os.environ:
             os.environ[key] = value
     return loaded
+
+
+def _parse_env_line(raw: str) -> tuple[str, str] | None:
+    line = raw.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        return None
+    key, _, value = line.removeprefix("export ").partition("=")
+    return key.strip(), _unquote(value.strip())
+
+
+def _unquote(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value.split(" #", 1)[0].rstrip()  # drop an inline comment
 
 
 def load_config(env_file: str | os.PathLike | None = None) -> list[Path]:

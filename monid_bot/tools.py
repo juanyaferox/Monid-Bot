@@ -265,21 +265,14 @@ class MonidToolbox:
         return self._inspected[key]
 
     def _normalize_input(self, provider: str, endpoint: str, raw: Any) -> dict:
-        if raw is None or raw == "":
-            return {}
-        if isinstance(raw, str):
-            raw = json.loads(raw)
-        if not isinstance(raw, dict):
-            raise ValueError("input must be an object like {\"body\": {...}, \"queryParams\": {...}}")
-        if all(k in INPUT_PARTS for k in raw):
-            return {k: v for k, v in raw.items() if v not in (None, {}, "")}
-        # Flat parameters: put them where the endpoint's schema says they go.
-        known = {k: v for k, v in raw.items() if k in INPUT_PARTS}
-        flat = {k: v for k, v in raw.items() if k not in INPUT_PARTS}
-        schema = (self._inspected.get((provider, endpoint)) or {}).get("input") or {}
-        target = "queryParams" if ("queryParams" in schema and "body" not in schema) else "body"
-        known[target] = {**(known.get(target) or {}), **flat}
-        return known
+        """Run input as {body, queryParams, pathParams}; flat parameters go where the schema says."""
+        given = _parse_input(raw)
+        parts = {k: v for k, v in given.items() if k in INPUT_PARTS and v not in (None, {}, "")}
+        flat = {k: v for k, v in given.items() if k not in INPUT_PARTS}
+        if flat:
+            target = _flat_target((self._inspected.get((provider, endpoint)) or {}).get("input") or {})
+            parts[target] = {**(parts.get(target) or {}), **flat}
+        return parts
 
     def _finish(self, run: dict) -> dict:
         status = run.get("status", "UNKNOWN")
@@ -299,35 +292,10 @@ class MonidToolbox:
         return summary
 
     def _summarize(self, run: dict, cost: float, saved_to: str | None) -> dict:
-        status = run.get("status", "UNKNOWN")
-        provider_resp = run.get("providerResponse") or {}
-        out: dict[str, Any] = {"runId": run.get("runId"), "status": status,
-                               "provider": run.get("provider"), "endpoint": run.get("endpoint")}
-        if provider_resp.get("httpStatus") is not None:
-            out["providerHttpStatus"] = provider_resp["httpStatus"]
-        if provider_resp.get("error"):
-            out["providerError"] = _clip(json.dumps(provider_resp["error"], ensure_ascii=False), 1500)
-        if run.get("reason"):
-            out["reason"] = run["reason"]
-        if run.get("billedUnits") is not None:
-            out["billedUnits"] = run["billedUnits"]
-        out["costUsd"] = round(cost, 6)
-        out["sessionSpentUsd"] = round(self.spent, 6)
-        if status not in TERMINAL_STATUSES:
-            out["note"] = "Run is still in progress. Call monid_get_run with this runId later."
-            return out
-        if status == "COMPLETED" and provider_resp.get("httpStatus", 200) >= 400:
-            out["note"] = ("The provider returned no usable data (not charged). That doesn't mean the data "
-                           "doesn't exist: consider another endpoint that fits.")
-        text, truncated, total = _render_output(run.get("output"), self.settings.max_result_chars)
-        out["output"] = text
-        if truncated:
-            out["outputTruncated"] = True
-            if total is not None:
-                out["outputItemsTotal"] = total
-        if saved_to:
-            out["fullOutputSavedTo"] = saved_to
-        return out
+        out = {**_run_header(run), "costUsd": round(cost, 6), "sessionSpentUsd": round(self.spent, 6)}
+        if run.get("status") not in TERMINAL_STATUSES:
+            return {**out, "note": "Run is still in progress. Call monid_get_run with this runId later."}
+        return {**out, **_run_outcome(run, self.settings.max_result_chars, saved_to)}
 
     def _save(self, run: dict) -> str | None:
         run_id = run.get("runId")
@@ -348,35 +316,90 @@ class MonidToolbox:
             self.on_event(kind, data)
 
 
+NO_DATA_NOTE = ("The provider returned no usable data (not charged). That doesn't mean the data "
+                "doesn't exist: consider another endpoint that fits.")
+
+
+def _parse_input(raw: Any) -> dict:
+    """Run input as given by the model: an object, a JSON string of one, or nothing."""
+    if raw is None or raw == "":
+        return {}
+    value = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(value, dict):
+        raise ValueError("input must be an object like {\"body\": {...}, \"queryParams\": {...}}")
+    return value
+
+
+def _flat_target(schema: dict) -> str:
+    return "queryParams" if ("queryParams" in schema and "body" not in schema) else "body"
+
+
+def _run_header(run: dict) -> dict:
+    """Which run this is and how it ended, without the output."""
+    provider_resp = run.get("providerResponse") or {}
+    out = {"runId": run.get("runId"), "status": run.get("status", "UNKNOWN"), "provider": run.get("provider"),
+           "endpoint": run.get("endpoint"), "providerHttpStatus": provider_resp.get("httpStatus"),
+           "reason": run.get("reason") or None, "billedUnits": run.get("billedUnits")}
+    if provider_resp.get("error"):
+        out["providerError"] = _clip(json.dumps(provider_resp["error"], ensure_ascii=False), 1500)
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def _run_outcome(run: dict, limit: int, saved_to: str | None) -> dict:
+    """A finished run's output, trimmed to `limit` characters, and where the full copy is."""
+    out: dict[str, Any] = {}
+    if run.get("status") == "COMPLETED" and (run.get("providerResponse") or {}).get("httpStatus", 200) >= 400:
+        out["note"] = NO_DATA_NOTE
+    out["output"], truncated, total = _render_output(run.get("output"), limit)
+    if truncated:
+        out["outputTruncated"] = True
+    if total is not None:
+        out["outputItemsTotal"] = total
+    if saved_to:
+        out["fullOutputSavedTo"] = saved_to
+    return out
+
+
 def _render_output(output: Any, limit: int) -> tuple[Any, bool, int | None]:
-    """Fit run output into `limit` characters. Lists keep whole items."""
-    text = json.dumps(output, ensure_ascii=False, default=str)
+    """Fit run output into `limit` characters: (output, truncated, total items when items were dropped)."""
+    text = _json(output)
     if len(text) <= limit:
         return output, False, None
+    return _trim_items(output, text, limit) or (text[:limit] + " ...[truncated]", True, None)
 
-    def fit(items: list, budget: int) -> list:
-        kept, used = [], 0
-        for item in items:
-            size = len(json.dumps(item, ensure_ascii=False, default=str)) + 1
-            if used + size > budget:
-                break
-            kept.append(item)
-            used += size
-        return kept
 
+def _trim_items(output: Any, text: str, limit: int) -> tuple[Any, bool, int] | None:
+    """Keep whole items of a list output, or of the one list inside a dict output."""
     if isinstance(output, list):
-        kept = fit(output, limit - 2)
-        if kept:
-            return kept, True, len(output)
-    if isinstance(output, dict):  # common shape: {"items": [...]} plus a little metadata
-        list_keys = [k for k, v in output.items() if isinstance(v, list)]
-        if len(list_keys) == 1:
-            key = list_keys[0]
-            overhead = len(text) - len(json.dumps(output[key], ensure_ascii=False, default=str))
-            kept = fit(output[key], limit - overhead)
-            if kept:
-                return {**output, key: kept}, True, len(output[key])
-    return text[:limit] + " ...[truncated]", True, None
+        kept = _fit(output, limit - 2)
+        return (kept, True, len(output)) if kept else None
+    key = _sole_list_key(output)
+    if key is None:
+        return None
+    kept = _fit(output[key], limit - (len(text) - len(_json(output[key]))))
+    return ({**output, key: kept}, True, len(output[key])) if kept else None
+
+
+def _sole_list_key(output: Any) -> str | None:
+    if not isinstance(output, dict):
+        return None
+    keys = [k for k, v in output.items() if isinstance(v, list)]
+    return keys[0] if len(keys) == 1 else None
+
+
+def _fit(items: list, budget: int) -> list:
+    kept, used = [], 0
+    for item in items:
+        size = len(_json(item)) + 1
+        if used + size > budget:
+            break
+        kept.append(item)
+        used += size
+    return kept
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str)
 
 
 def _idempotency_key(session_id: str, call_id: str) -> str:
