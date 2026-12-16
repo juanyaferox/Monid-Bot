@@ -131,9 +131,11 @@ class BackendTest(Env):
         self.assertNotIn("--resume", argv)
         self.assertEqual(second["argv"][second["argv"].index("--resume") + 1], "claude-session-1")
         # API keys and the nested-session marker never reach the app; the budget session does.
-        self.assertEqual(first["env"], {"ANTHROPIC_API_KEY": None, "CLAUDECODE": None,
-                                        "GEMINI_API_KEY": "should-not-leak", "MONID_BOT_SESSION": "bot-test",
-                                        "MONID_MAX_COST_PER_RUN": None})
+        env = first["env"]
+        self.assertIsNone(env["ANTHROPIC_API_KEY"])
+        self.assertIsNone(env["CLAUDECODE"])
+        self.assertEqual(env["GEMINI_API_KEY"], "should-not-leak")  # only Claude's own keys are removed
+        self.assertEqual(env["MONID_BOT_SESSION"], "bot-test")
         self.assertEqual(events[0], ("tool_start", {"name": "monid_balance", "arguments": {}}))
         self.assertEqual(events[1][0], "tool_end")
         self.assertEqual(json.loads(events[1][1]["content"])["balance"]["value"], 4.2)

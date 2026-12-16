@@ -21,7 +21,8 @@ def record(extra=None):
     path = os.environ.get("FAKE_RECORD")
     if not path:
         return
-    keep = ["ANTHROPIC_API_KEY", "CLAUDECODE", "GEMINI_API_KEY", "MONID_BOT_SESSION", "MONID_MAX_COST_PER_RUN"]
+    keep = ["ANTHROPIC_API_KEY", "CLAUDECODE", "GEMINI_API_KEY", "MONID_BOT_SESSION", "MONID_MAX_COST_PER_RUN",
+            "MONID_SESSION_BUDGET"]
     with open(path, "a") as fh:
         fh.write(json.dumps({"app": APP, "argv": sys.argv[1:], "cwd": os.getcwd(),
                              "env": {k: os.environ.get(k) for k in keep}, **(extra or {})}) + "\n")
@@ -51,7 +52,12 @@ ANSWER = os.environ.get("FAKE_ANSWER", "Done.")
 _CLAUDE = r'''
 APP = "claude"
 args = sys.argv[1:]
+if args == ["--version"]:
+    print("9.9.9 (Claude Code)")
+    sys.exit(0)
 record()
+if args[:2] == ["mcp", "add"]:
+    sys.exit(0)
 config = json.load(open(args[args.index("--mcp-config") + 1]))["mcpServers"]["monid"]
 session = args[args.index("--resume") + 1] if "--resume" in args else "claude-session-1"
 out({"type": "system", "subtype": "init", "session_id": session,
@@ -76,6 +82,9 @@ if args[:2] == ["mcp", "list"]:
         print("monid  stdio  enabled  python -m monid_bot.mcp_server")
     sys.exit(0)
 record()
+if args[:2] == ["mcp", "add"]:
+    print("Added MCP server")
+    sys.exit(0)
 conv = args[args.index("--conversation") + 1] if "--conversation" in args else "agy-conv-1"
 out({"event": "init", "conversation_id": conv, "init": {"tools": ["call_mcp_tool"]}})
 params = {"Arguments": ARGS, "ServerName": "monid", "ToolName": TOOL}
