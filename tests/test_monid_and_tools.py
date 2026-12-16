@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from monid_bot.config import Settings
-from monid_bot.monid import MonidClient, MonidError, describe_price, run_cost_usd
+from monid_bot.monid import MonidClient, MonidError, describe_price, estimate_price, money, run_cost_usd
 from monid_bot.tools import MonidToolbox, tool_specs
 
 from .fakes import GOOD_KEY, FakeMonid
@@ -64,6 +64,69 @@ class MonidClientTest(unittest.TestCase):
         self.assertEqual(describe_price({"type": "PER_RESULT", "amount": {"value": 0.001, "currency": "USD"},
                                          "flatFee": {"value": 0.002, "currency": "USD"}}),
                          "0.002 USD + 0.001 USD per result")
+
+
+class RetryTest(unittest.TestCase):
+    def setUp(self):
+        self.server = FakeMonid().__enter__()
+        self.client = MonidClient(GOOD_KEY, self.server.url)
+
+    def tearDown(self):
+        self.server.__exit__(None, None, None)
+
+    def test_rate_limits_and_server_errors_are_retried(self):
+        self.server.failures["/v1/discover"] = [(429, {"Retry-After": "0"}), (503, {"Retry-After": "0"})]
+        self.assertEqual(self.client.discover("x")["count"], 2)
+        self.assertEqual(len([r for r in self.server.requests if r["path"] == "/v1/discover"]), 3)
+
+    def test_retries_give_up(self):
+        self.server.failures["/v1/discover"] = [(429, {"Retry-After": "0"})] * 3
+        with self.assertRaises(MonidError) as ctx:
+            self.client.discover("x")
+        self.assertEqual(ctx.exception.status, 429)
+
+    def test_runs_are_retried_only_with_an_idempotency_key(self):
+        self.server.failures["/v1/run"] = [(503, {"Retry-After": "0"})]
+        with self.assertRaises(MonidError) as ctx:
+            self.client.run("pdl", "/company/enrich")
+        self.assertEqual(ctx.exception.status, 503)
+        self.server.failures["/v1/run"] = [(503, {"Retry-After": "0"})]
+        self.assertEqual(self.client.run("pdl", "/company/enrich", idempotency_key="k")["status"], "COMPLETED")
+
+    def test_errors_carry_the_request_id(self):
+        self.server.failures["/v1/inspect"] = [(400, {"x-request-id": "req-7"})]
+        with self.assertRaises(MonidError) as ctx:
+            self.client.inspect("pdl", "/x")
+        self.assertEqual(ctx.exception.to_dict(), {"error": "try again", "httpStatus": 400, "requestId": "req-7"})
+
+
+class CostTest(unittest.TestCase):
+    PER_CALL = {"type": "PER_CALL", "amount": {"value": 0.003, "currency": "USD"}}
+    PER_RESULT = {"type": "PER_RESULT", "amount": {"value": 0.001, "currency": "USD"},
+                  "flatFee": {"value": 0.002, "currency": "USD"}}
+
+    def test_settled_cost_wins(self):
+        self.assertEqual(run_cost_usd({"cost": {"value": 0.05, "currency": "USD"}, "price": self.PER_CALL}), 0.05)
+        micro = {"billing": {"actualCost": {"value": 1000, "unit": "MICRO_DOLLAR"},
+                             "reportedCost": {"value": 3000, "unit": "MICRO_DOLLAR"}}}
+        self.assertAlmostEqual(run_cost_usd(micro), 0.003)  # the higher of actual and reported
+
+    def test_unsettled_runs_are_estimated_from_the_price(self):
+        self.assertAlmostEqual(run_cost_usd({"status": "COMPLETED", "price": self.PER_CALL}), 0.003)
+        self.assertAlmostEqual(run_cost_usd({"status": "COMPLETED", "price": self.PER_RESULT, "billedUnits": 5}), 0.007)
+        self.assertAlmostEqual(estimate_price(self.PER_RESULT), 0.003)  # one result when units are unknown
+        self.assertEqual(estimate_price(None), 0.0)
+
+    def test_failed_and_empty_runs_cost_nothing(self):
+        for run in ({"status": "FAILED", "price": self.PER_CALL}, {"status": "STOPPED", "price": self.PER_CALL},
+                    {"status": "COMPLETED", "price": self.PER_CALL, "providerResponse": {"httpStatus": 404}}):
+            self.assertEqual(run_cost_usd(run), 0.0)
+
+    def test_money(self):
+        self.assertEqual(money(2), 2.0)
+        self.assertEqual(money({"value": 250, "unit": "CENTS"}), 2.5)
+        self.assertIsNone(money({"value": "x"}))
+        self.assertIsNone(money(None))
 
 
 class ToolboxTest(unittest.TestCase):

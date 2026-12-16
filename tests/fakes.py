@@ -83,6 +83,7 @@ class FakeMonid(_Server):
     def __init__(self):
         self.async_polls: dict[str, int] = {}
         self.run_counter = 0
+        self.failures: dict[str, list[tuple[int, dict]]] = {}  # path -> (status, headers) to answer first
         super().__init__(self._handle)
 
     def runs(self) -> list[dict]:
@@ -92,6 +93,9 @@ class FakeMonid(_Server):
         if h.headers.get("Authorization") != f"Bearer {GOOD_KEY}":
             return h.send_json(401, {"code": 401, "message": "Invalid API key"})
         path, body = h.path, h.body or {}
+        if self.failures.get(path):
+            status, headers = self.failures[path].pop(0)
+            return h.send_json(status, {"code": status, "message": "try again"}, headers)
         if path == "/v1/auth/whoami":
             return h.send_json(200, {"type": "API_KEY", "workspaceId": "org_test"})
         if path == "/v1/wallet/balance":
