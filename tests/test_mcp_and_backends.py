@@ -12,8 +12,8 @@ from monid_bot.mcp_server import INSTRUCTIONS, Server
 from monid_bot.monid import MonidClient
 from monid_bot.tools import Ledger, MonidToolbox, tool_specs
 
-from fake_apps import mcp_command_json, read_records, write_fake_apps
-from fakes import GOOD_KEY, FakeMonid
+from .fake_apps import mcp_command_json, read_records, write_fake_apps
+from .fakes import GOOD_KEY, FakeMonid
 
 
 class Env(unittest.TestCase):

@@ -13,6 +13,9 @@ license = "MIT"
 # the Antigravity CLI (agy).
 dependencies = []
 
+[project.optional-dependencies]
+dev = ["coverage>=7"]
+
 [project.scripts]
 monid-bot = "monid_bot.cli:main"
 

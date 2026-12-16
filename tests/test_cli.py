@@ -10,8 +10,8 @@ from unittest import mock
 from monid_bot import cli
 from monid_bot.config import load_dotenv, write_dotenv
 
-from fake_apps import mcp_command_json, read_records, write_fake_apps
-from fakes import GOOD_KEY, FakeMonid
+from .fake_apps import mcp_command_json, read_records, write_fake_apps
+from .fakes import GOOD_KEY, FakeMonid
 
 
 class CliTest(unittest.TestCase):

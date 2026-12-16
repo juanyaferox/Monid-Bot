@@ -7,7 +7,7 @@ from monid_bot.config import Settings
 from monid_bot.monid import MonidClient, MonidError, describe_price, run_cost_usd
 from monid_bot.tools import MonidToolbox, tool_specs
 
-from fakes import GOOD_KEY, FakeMonid
+from .fakes import GOOD_KEY, FakeMonid
 
 
 class MonidClientTest(unittest.TestCase):

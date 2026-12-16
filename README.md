@@ -78,4 +78,4 @@ monid_bot/
 tests/            offline: fake Monid API + fake claude/agy executables that start the real MCP server
 ```
 
-Run the tests with `cd tests && ../.venv/bin/python -m unittest`.
+Run the tests with `.venv/bin/python -m unittest` (about 3 seconds). For coverage and the quality tools: `pip install -e ".[dev]"`.
