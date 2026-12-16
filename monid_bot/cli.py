@@ -6,15 +6,14 @@ import argparse
 import getpass
 import json
 import os
-import shutil
 import subprocess
 import sys
 import uuid
 
 from . import __version__
 from .backends import (
-    BackendError, ClaudeBackend, GeminiBackend, app_binary, app_installed, gemini_has_monid, install_commands,
-    make_backend, parse_llm,
+    APP_BINARIES, Backend, BackendError, ClaudeBackend, GeminiBackend, app_binary, app_installed, gemini_has_monid,
+    install_commands, make_backend, parse_llm,
 )
 from .config import DEFAULT_ENV_FILE, Settings, load_config, write_dotenv
 from .monid import MonidClient, MonidError, money
@@ -51,6 +50,9 @@ def _usd(value: float | None) -> str:
     return f"${whole}.{frac.ljust(2, '0')}"
 
 
+# -- status lines -----------------------------------------------------------------------
+
+
 class Printer:
     """Shows what the model is doing with Monid, as short lines on stderr."""
 
@@ -60,55 +62,76 @@ class Printer:
     def __call__(self, kind: str, data: dict) -> None:
         if self.quiet and kind != "notice":
             return
-        out = sys.stderr
         if kind == "notice":
-            print(yellow(f"  ! {data['message']}"), file=out)
+            print(yellow(f"  ! {data['message']}"), file=sys.stderr)
         elif kind == "tool_start":
-            print(dim("  → ") + self._describe(data["name"], data.get("arguments") or {}), file=out)
+            print(dim("  → ") + _describe_call(data["name"], data.get("arguments") or {}), file=sys.stderr)
         elif kind == "tool_end":
-            self._result(data, out)
+            self._result(data)
 
-    def _result(self, data: dict, out) -> None:
-        try:
-            result = json.loads(data["content"])
-        except (ValueError, TypeError):
-            if data.get("is_error"):
-                print(red(f"    ✗ {_clip(str(data.get('content')), 300)}"), file=out)
+    def _result(self, data: dict) -> None:
+        content, is_error = data["content"], bool(data.get("is_error"))
+        result = _json_object(content)
+        if result is None:
+            if is_error:
+                print(red(f"    ✗ {_clip(str(content), 300)}"), file=sys.stderr)
             return
-        if not isinstance(result, dict):
-            return
-        if result.get("error") or data.get("is_error"):
-            print(red(f"    ✗ {_clip(str(result.get('error', data['content'])), 300)}"), file=out)
-        elif "results" in result and "query" in result:
-            print(dim(f"    ← {result.get('count', 0)} endpoints"), file=out)
-        elif "howToCall" in result:
-            print(dim(f"    ← {result.get('price', '')}"), file=out)
-        elif "runId" in result:
-            parts = [result.get("status", "?")]
-            if result.get("providerHttpStatus") not in (None, 200):
-                parts.append(f"provider {result['providerHttpStatus']}")
-            parts.append(_usd(result.get("costUsd")))
-            if result.get("fullOutputSavedTo"):
-                parts.append(f"saved {result['fullOutputSavedTo']}")
-            good = result.get("status") == "COMPLETED" and (result.get("providerHttpStatus") or 200) < 400
-            print("    " + (green if good else yellow)("← " + " · ".join(parts)), file=out)
-        elif "balance" in result:
-            print(dim(f"    ← balance {_usd(money(result.get('balance')))}"), file=out)
+        line = _result_line(result, content, is_error)
+        if line:
+            print(line, file=sys.stderr)
         if self.verbose:
-            print(dim("    " + _clip(data["content"], 800)), file=out)
+            print(dim("    " + _clip(content, 800)), file=sys.stderr)
 
-    @staticmethod
-    def _describe(name: str, args: dict) -> str:
-        if name == "monid_discover":
-            return f"discover {cyan(repr(args.get('query', '')))}"
-        if name in ("monid_inspect", "monid_run"):
-            verb = name.split("_", 1)[1]
-            return f"{verb} {cyan(str(args.get('provider')) + ' ' + str(args.get('endpoint')))}"
-        if name == "monid_get_run":
-            return f"check run {args.get('run_id')}"
-        if name == "monid_balance":
-            return "balance"
-        return dim(f"{name} {_clip(json.dumps(args, ensure_ascii=False), 120)}")
+
+def _json_object(text) -> dict | None:
+    try:
+        value = json.loads(text)
+    except (ValueError, TypeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _result_line(result: dict, content: str, is_error: bool) -> str | None:
+    if result.get("error") or is_error:
+        return red(f"    ✗ {_clip(str(result.get('error', content)), 300)}")
+    for matches, render in _RESULT_LINES:
+        if matches(result):
+            return render(result)
+    return None
+
+
+def _run_line(result: dict) -> str:
+    parts = [result.get("status", "?")]
+    if result.get("providerHttpStatus") not in (None, 200):
+        parts.append(f"provider {result['providerHttpStatus']}")
+    parts.append(_usd(result.get("costUsd")))
+    if result.get("fullOutputSavedTo"):
+        parts.append(f"saved {result['fullOutputSavedTo']}")
+    good = result.get("status") == "COMPLETED" and (result.get("providerHttpStatus") or 200) < 400
+    return "    " + (green if good else yellow)("← " + " · ".join(parts))
+
+
+_RESULT_LINES = [
+    (lambda r: "results" in r and "query" in r, lambda r: dim(f"    ← {r.get('count', 0)} endpoints")),
+    (lambda r: "howToCall" in r, lambda r: dim(f"    ← {r.get('price', '')}")),
+    (lambda r: "runId" in r, _run_line),
+    (lambda r: "balance" in r, lambda r: dim(f"    ← balance {_usd(money(r.get('balance')))}")),
+]
+
+
+def _describe_call(name: str, args: dict) -> str:
+    if name == "monid_discover":
+        return f"discover {cyan(repr(args.get('query', '')))}"
+    if name in ("monid_inspect", "monid_run"):
+        return f"{name.split('_', 1)[1]} {cyan(str(args.get('provider')) + ' ' + str(args.get('endpoint')))}"
+    if name == "monid_get_run":
+        return f"check run {args.get('run_id')}"
+    if name == "monid_balance":
+        return "balance"
+    return dim(f"{name} {_clip(json.dumps(args, ensure_ascii=False), 120)}")
+
+
+# -- shared helpers ---------------------------------------------------------------------
 
 
 def _ledger(settings: Settings) -> Ledger:
@@ -119,123 +142,8 @@ def _new_session() -> str:
     return "bot-" + uuid.uuid4().hex[:12]
 
 
-# -- commands ---------------------------------------------------------------------------
-
-HELP = """Commands:
-  /model [spec]   show or switch: claude, claude:opus, claude:sonnet, gemini, gemini:<model>
-  /new            start a new conversation (same spending budget)
-  /balance        Monid wallet balance
-  /spent          paid runs in this session
-  /help           this help
-  /exit           quit (Ctrl-D also works; Ctrl-C stops the current question)"""
-
-
-def cmd_chat(settings: Settings, args) -> int:
-    session = _new_session()
-    backend = make_backend(settings, session)
-    printer = Printer(verbose=args.verbose)
-    try:
-        import readline  # noqa: F401  (line editing and history)
-    except ImportError:
-        pass
-    print(bold("Monid Bot") + dim(f"  ·  {backend.label}  ·  run cap {_usd(settings.max_cost_per_run)}"
-                                 f"  ·  session budget {_usd(settings.session_budget)}"))
-    print(dim("Ask for any data: prices, reviews, social posts, company info, search... /help for commands.\n"))
-    while True:
-        try:
-            line = input(bold("you › ")).strip()
-        except EOFError:
-            print()
-            return 0
-        except KeyboardInterrupt:
-            print()
-            continue
-        if not line:
-            continue
-        if line.startswith("/"):
-            result = _slash(line, backend, settings, session)
-            if result is True:
-                return 0
-            if result is not None:
-                backend = result
-            continue
-        spent_before = _ledger(settings).spent(session)
-        try:
-            turn = backend.ask(line, printer)
-        except KeyboardInterrupt:
-            print(yellow("\n  ! Stopped."))
-            continue
-        except BackendError as e:
-            print(red(f"  ✗ {e}"))
-            continue
-        print("\n" + bold("bot › ") + turn.text.strip() + "\n")
-        spent = _ledger(settings).spent(session)
-        if spent != spent_before or args.verbose:
-            print(dim(f"  Monid spent this session: {_usd(spent)} of {_usd(settings.session_budget)}\n"))
-
-
-def _slash(line: str, backend, settings: Settings, session: str):
-    cmd, _, rest = line.partition(" ")
-    cmd = cmd.lower()
-    if cmd in ("/exit", "/quit", "/q"):
-        return True
-    if cmd == "/help":
-        print(HELP)
-    elif cmd in ("/new", "/reset"):
-        backend.reset()
-        print(dim("  New conversation."))
-    elif cmd == "/balance":
-        try:
-            _print_balance(MonidClient(settings.monid_api_key or "", settings.monid_api_base).balance())
-        except MonidError as e:
-            print(red(f"  ✗ {e}"))
-    elif cmd == "/spent":
-        _print_spent(settings, session)
-    elif cmd == "/model":
-        if not rest.strip():
-            print(f"  {backend.label}")
-            return None
-        try:
-            new = make_backend(settings, session, rest.strip())
-        except ValueError as e:
-            print(red(f"  ✗ {e}"))
-            return None
-        if new.name != backend.name:
-            print(dim("  Switched apps: the new one starts a fresh conversation."))
-        else:
-            new.conversation = backend.conversation
-        print(dim(f"  Now using {new.label}"))
-        return new
-    else:
-        print(f"  Unknown command {cmd}. /help lists commands.")
-    return None
-
-
-def cmd_ask(settings: Settings, args) -> int:
-    question = " ".join(args.question).strip()
-    if question in ("", "-"):
-        question = sys.stdin.read().strip()
-    if not question:
-        print("Nothing to ask.", file=sys.stderr)
-        return 2
-    session = _new_session()
-    backend = make_backend(settings, session)
-    turn = backend.ask(question, Printer(quiet=args.quiet, verbose=args.verbose))
-    print(turn.text.strip())
-    spent = _ledger(settings).spent(session)
-    if not args.quiet and spent:
-        print(dim(f"\n  Monid spent: {_usd(spent)}"), file=sys.stderr)
-    return 0 if turn.ok else 1
-
-
-def cmd_balance(settings: Settings, _args) -> int:
-    _print_balance(MonidClient(settings.monid_api_key or "", settings.monid_api_base).balance())
-    return 0
-
-
-def cmd_spent(settings: Settings, _args) -> int:
-    _print_spent(settings, None)
-    return 0
+def _monid(settings: Settings, key: str | None = None) -> MonidClient:
+    return MonidClient(key or settings.monid_api_key or "", settings.monid_api_base)
 
 
 def _print_balance(data: dict) -> None:
@@ -252,7 +160,165 @@ def _print_spent(settings: Settings, session: str | None) -> None:
     print(f"  total {scope}: {_usd(total)}")
 
 
-def cmd_install(settings: Settings, args) -> int:
+def _installed_apps() -> list[str]:
+    return [app for app in APP_BINARIES if app_installed(app)]
+
+
+# -- chat -------------------------------------------------------------------------------
+
+HELP = """Commands:
+  /model [spec]   show or switch: claude, claude:opus, claude:sonnet, gemini, gemini:<model>
+  /new            start a new conversation (same spending budget)
+  /balance        Monid wallet balance
+  /spent          paid runs in this session
+  /help           this help
+  /exit           quit (Ctrl-D also works; Ctrl-C stops the current question)"""
+
+
+def cmd_chat(settings: Settings, args) -> int:
+    session = _new_session()
+    backend: Backend | None = make_backend(settings, session)
+    printer = Printer(verbose=args.verbose)
+    _enable_line_editing()
+    print(bold("Monid Bot") + dim(f"  ·  {backend.label}  ·  run cap {_usd(settings.max_cost_per_run)}"
+                                 f"  ·  session budget {_usd(settings.session_budget)}"))
+    print(dim("Ask for any data: prices, reviews, social posts, company info, search... /help for commands.\n"))
+    while backend is not None:
+        line = _prompt()
+        if line is None:
+            break
+        if line.startswith("/"):
+            backend = _slash(line, backend, settings, session)
+        elif line:
+            _chat_turn(backend, line, settings, session, printer, args.verbose)
+    return 0
+
+
+def _enable_line_editing() -> None:
+    try:
+        import readline  # noqa: F401  (line editing and history for input())
+    except ImportError:
+        pass
+
+
+def _prompt() -> str | None:
+    """The next line typed, "" after Ctrl-C, None at end of input."""
+    try:
+        return input(bold("you › ")).strip()
+    except EOFError:
+        print()
+        return None
+    except KeyboardInterrupt:
+        print()
+        return ""
+
+
+def _chat_turn(backend: Backend, line: str, settings: Settings, session: str, printer: Printer,
+               verbose: bool) -> None:
+    ledger = _ledger(settings)
+    spent_before = ledger.spent(session)
+    try:
+        turn = backend.ask(line, printer)
+    except KeyboardInterrupt:
+        print(yellow("\n  ! Stopped."))
+        return
+    except BackendError as e:
+        print(red(f"  ✗ {e}"))
+        return
+    print("\n" + bold("bot › ") + turn.text.strip() + "\n")
+    spent = ledger.spent(session)
+    if spent != spent_before or verbose:
+        print(dim(f"  Monid spent this session: {_usd(spent)} of {_usd(settings.session_budget)}\n"))
+
+
+def _slash(line: str, backend: Backend, settings: Settings, session: str) -> Backend | None:
+    """Run a /command. Returns the backend to continue with, or None to leave the chat."""
+    cmd, _, rest = line.partition(" ")
+    cmd = cmd.lower()
+    if cmd in ("/exit", "/quit", "/q"):
+        return None
+    handler = _SLASH_COMMANDS.get(cmd)
+    if handler is None:
+        print(f"  Unknown command {cmd}. /help lists commands.")
+        return backend
+    return handler(rest.strip(), backend, settings, session)
+
+
+def _slash_help(_rest: str, backend: Backend, _settings: Settings, _session: str) -> Backend:
+    print(HELP)
+    return backend
+
+
+def _slash_new(_rest: str, backend: Backend, _settings: Settings, _session: str) -> Backend:
+    backend.reset()
+    print(dim("  New conversation."))
+    return backend
+
+
+def _slash_balance(_rest: str, backend: Backend, settings: Settings, _session: str) -> Backend:
+    try:
+        _print_balance(_monid(settings).balance())
+    except MonidError as e:
+        print(red(f"  ✗ {e}"))
+    return backend
+
+
+def _slash_spent(_rest: str, backend: Backend, settings: Settings, session: str) -> Backend:
+    _print_spent(settings, session)
+    return backend
+
+
+def _slash_model(spec: str, backend: Backend, settings: Settings, session: str) -> Backend:
+    if not spec:
+        print(f"  {backend.label}")
+        return backend
+    try:
+        new = make_backend(settings, session, spec)
+    except ValueError as e:
+        print(red(f"  ✗ {e}"))
+        return backend
+    if new.name == backend.name:
+        new.conversation = backend.conversation
+    else:
+        print(dim("  Switched apps: the new one starts a fresh conversation."))
+    print(dim(f"  Now using {new.label}"))
+    return new
+
+
+_SLASH_COMMANDS = {"/help": _slash_help, "/new": _slash_new, "/reset": _slash_new, "/balance": _slash_balance,
+                   "/spent": _slash_spent, "/model": _slash_model}
+
+
+# -- one-shot commands ------------------------------------------------------------------
+
+
+def cmd_ask(settings: Settings, args) -> int:
+    question = " ".join(args.question).strip()
+    if question in ("", "-"):
+        question = sys.stdin.read().strip()
+    if not question:
+        print("Nothing to ask.", file=sys.stderr)
+        return 2
+    session = _new_session()
+    turn = make_backend(settings, session).ask(question, Printer(quiet=args.quiet, verbose=args.verbose))
+    print(turn.text.strip())
+    spent = _ledger(settings).spent(session)
+    if not args.quiet and spent:
+        print(dim(f"\n  Monid spent: {_usd(spent)}"), file=sys.stderr)
+    return 0 if turn.ok else 1
+
+
+def cmd_balance(settings: Settings, _args) -> int:
+    _print_balance(_monid(settings).balance())
+    return 0
+
+
+def cmd_spent(settings: Settings, _args) -> int:
+    _print_spent(settings, None)
+    return 0
+
+
+def cmd_install(_settings: Settings, args) -> int:
     for target in args.targets or ["gemini"]:
         if not app_installed(target):
             print(red(f"  ✗ {app_binary(target)} not found; skipping {target}."))
@@ -265,22 +331,36 @@ def cmd_install(settings: Settings, args) -> int:
     return 0
 
 
+# -- doctor -----------------------------------------------------------------------------
+
+
 def cmd_doctor(settings: Settings, args) -> int:
-    ok = True
+    ok = _doctor_monid(settings)
+    claude, gemini = _doctor_claude(settings), _doctor_gemini(settings)
+    if args.live:
+        ok = _doctor_live([b for b in (claude, gemini) if b.available()]) and ok
+    else:
+        print(dim("\nAdd --live to also ask each app one short question through Monid."))
+    return 0 if ok else 1
+
+
+def _doctor_monid(settings: Settings) -> bool:
     print(bold("Monid"))
     if not settings.monid_api_key:
         print(red("  ✗ MONID_API_KEY is not set. Run `monid-bot setup`."))
-        ok = False
-    else:
-        try:
-            client = MonidClient(settings.monid_api_key, settings.monid_api_base)
-            client.whoami()
-            print(green("  ✓ API key accepted"))
-            _print_balance(client.balance())
-        except MonidError as e:
-            print(red(f"  ✗ {e}"))
-            ok = False
+        return False
+    try:
+        client = _monid(settings)
+        client.whoami()
+        print(green("  ✓ API key accepted"))
+        _print_balance(client.balance())
+        return True
+    except MonidError as e:
+        print(red(f"  ✗ {e}"))
+        return False
 
+
+def _doctor_claude(settings: Settings) -> Backend:
     print(bold("Claude (Claude Code)"))
     claude = ClaudeBackend(settings, "doctor")
     if claude.available():
@@ -288,67 +368,45 @@ def cmd_doctor(settings: Settings, args) -> int:
         print(green(f"  ✓ {version or claude.binary}"))
     else:
         print(yellow(f"  - not installed. {claude.install_hint}"))
+    return claude
 
+
+def _doctor_gemini(settings: Settings) -> Backend:
     print(bold("Gemini (Antigravity CLI)"))
     gemini = GeminiBackend(settings, "doctor")
-    if gemini.available():
-        registered = gemini_has_monid()
-        print(green("  ✓ agy installed") + ("; Monid registered" if registered else ""))
-        if not registered:
-            print(yellow("  ! Monid isn't registered in Antigravity: run `monid-bot install gemini`"))
-    else:
+    if not gemini.available():
         print(yellow(f"  - not installed. {gemini.install_hint}"))
+        return gemini
+    registered = gemini_has_monid()
+    print(green("  ✓ agy installed") + ("; Monid registered" if registered else ""))
+    if not registered:
+        print(yellow("  ! Monid isn't registered in Antigravity: run `monid-bot install gemini`"))
+    return gemini
 
-    if args.live:
-        for backend in (claude, gemini):
-            if not backend.available():
-                continue
-            print(bold(f"Live check: {backend.name}") + dim("  (one short question, uses a little subscription quota)"))
-            try:
-                turn = backend.ask("Call monid_balance and reply with just the balance in USD.", Printer(quiet=True))
-                print((green("  ✓ ") if turn.ok else yellow("  ! ")) + _clip(turn.text.strip(), 200))
-            except BackendError as e:
-                print(red(f"  ✗ {e}"))
-                ok = False
-    else:
-        print(dim("\nAdd --live to also ask each app one short question through Monid."))
-    return 0 if ok else 1
+
+def _doctor_live(backends: list[Backend]) -> bool:
+    ok = True
+    for backend in backends:
+        print(bold(f"Live check: {backend.name}") + dim("  (one short question, uses a little subscription quota)"))
+        try:
+            turn = backend.ask("Call monid_balance and reply with just the balance in USD.", Printer(quiet=True))
+            print((green("  ✓ ") if turn.ok else yellow("  ! ")) + _clip(turn.text.strip(), 200))
+        except BackendError as e:
+            print(red(f"  ✗ {e}"))
+            ok = False
+    return ok
+
+
+# -- setup ------------------------------------------------------------------------------
 
 
 def cmd_setup(settings: Settings, args) -> int:
     env_path = args.env_file or DEFAULT_ENV_FILE
-    updates: dict[str, str] = {}
     print(bold("Monid Bot setup") + dim(f"  (writes {env_path})\n"))
-
-    print(bold("1. Monid API key"))
-    key = settings.monid_api_key if settings.monid_api_key and _check_monid(settings.monid_api_key, settings) else None
-    while not key:
-        print("  Create a key at https://app.monid.ai/access/api-keys")
-        entered = getpass.getpass("  Paste your Monid API key (hidden): ").strip()
-        if not entered:
-            print(yellow("  Skipped. Set MONID_API_KEY later."))
-            break
-        if _check_monid(entered, settings):
-            key = updates["MONID_API_KEY"] = entered
-
-    print(bold("\n2. Which app answers by default"))
-    have = [name for name, b in (("claude", ClaudeBackend), ("gemini", GeminiBackend)) if b(settings, "x").available()]
-    print(f"  Installed: {', '.join(have) or 'none'}  (claude = Claude Code, gemini = Antigravity CLI)")
-    current = parse_llm(settings.llm)[0]
-    choice = input(f"  claude or gemini, optionally :model [{settings.llm if current in have else (have or ['claude'])[0]}]: ").strip()
-    choice = choice or (settings.llm if current in have else (have or ["claude"])[0])
-    parse_llm(choice)
-    updates["LLM"] = choice
-
-    print(bold("\n3. Spending limits") + dim("  (USD; Monid charges per run)"))
-    per_run = input(f"  Max cost per run [{settings.max_cost_per_run}]: ").strip()
-    budget = input(f"  Budget per session [{settings.session_budget}]: ").strip()
-    updates["MONID_MAX_COST_PER_RUN"] = str(float(per_run)) if per_run else str(settings.max_cost_per_run)
-    updates["MONID_SESSION_BUDGET"] = str(float(budget)) if budget else str(settings.session_budget)
-
+    have = _installed_apps()
+    updates = {**_setup_key(settings), "LLM": _setup_app(settings, have), **_setup_limits(settings)}
     write_dotenv(env_path, updates)
     print(green(f"\n  ✓ Saved {env_path} (owner-only permissions)."))
-
     if "gemini" in have and not gemini_has_monid():
         print(bold("\n4. Register Monid in Antigravity") + dim("  (needed for gemini; also gives your own agy sessions Monid)"))
         if _yes("  Run `agy mcp add monid ...` now?", default=True):
@@ -357,9 +415,39 @@ def cmd_setup(settings: Settings, args) -> int:
     return 0
 
 
+def _setup_key(settings: Settings) -> dict:
+    print(bold("1. Monid API key"))
+    if settings.monid_api_key and _check_monid(settings.monid_api_key, settings):
+        return {}
+    while True:
+        print("  Create a key at https://app.monid.ai/access/api-keys")
+        entered = getpass.getpass("  Paste your Monid API key (hidden): ").strip()
+        if not entered:
+            print(yellow("  Skipped. Set MONID_API_KEY later."))
+            return {}
+        if _check_monid(entered, settings):
+            return {"MONID_API_KEY": entered}
+
+
+def _setup_app(settings: Settings, have: list[str]) -> str:
+    print(bold("\n2. Which app answers by default"))
+    print(f"  Installed: {', '.join(have) or 'none'}  (claude = Claude Code, gemini = Antigravity CLI)")
+    default = settings.llm if parse_llm(settings.llm)[0] in have else (have or ["claude"])[0]
+    choice = input(f"  claude or gemini, optionally :model [{default}]: ").strip() or default
+    parse_llm(choice)  # unknown apps raise ValueError here, before anything is written
+    return choice
+
+
+def _setup_limits(settings: Settings) -> dict:
+    print(bold("\n3. Spending limits") + dim("  (USD; Monid charges per run)"))
+    per_run = input(f"  Max cost per run [{settings.max_cost_per_run}]: ").strip() or str(settings.max_cost_per_run)
+    budget = input(f"  Budget per session [{settings.session_budget}]: ").strip() or str(settings.session_budget)
+    return {"MONID_MAX_COST_PER_RUN": str(float(per_run)), "MONID_SESSION_BUDGET": str(float(budget))}
+
+
 def _check_monid(key: str, settings: Settings) -> bool:
     try:
-        client = MonidClient(key, settings.monid_api_base)
+        client = _monid(settings, key)
         client.whoami()
         print(green("  ✓ Key works.") + f" Balance {_usd(money(client.balance().get('balance')))}")
         return True
@@ -408,32 +496,40 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+_COMMANDS = {"chat": cmd_chat, "ask": cmd_ask, "setup": cmd_setup, "install": cmd_install,
+             "doctor": cmd_doctor, "balance": cmd_balance, "spent": cmd_spent}
+_NEEDS_KEY = {"chat", "ask", "balance"}
+_ARG_DEFAULTS = {"env_file": None, "verbose": False, "quiet": False}
+# Flags that also reach the MCP server the apps start, through the environment.
+_FLAG_SETTINGS = {"max_cost": ("max_cost_per_run", "MONID_MAX_COST_PER_RUN"),
+                  "budget": ("session_budget", "MONID_SESSION_BUDGET")}
+
+
+def _apply_flags(settings: Settings, args) -> None:
+    if hasattr(args, "llm"):
+        settings.llm = args.llm
+    for flag, (field, env_var) in _FLAG_SETTINGS.items():
+        if hasattr(args, flag):
+            setattr(settings, field, getattr(args, flag))
+            os.environ[env_var] = str(getattr(args, flag))
+    if args.env_file:
+        os.environ["MONID_ENV_FILE"] = os.path.abspath(args.env_file)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    for name, default in (("env_file", None), ("verbose", False), ("quiet", False)):
+    for name, default in _ARG_DEFAULTS.items():
         if not hasattr(args, name):
             setattr(args, name, default)
     load_config(args.env_file)
     settings = Settings.from_env()
-    if hasattr(args, "llm"):
-        settings.llm = args.llm
-    if hasattr(args, "max_cost"):
-        settings.max_cost_per_run = args.max_cost
-        os.environ["MONID_MAX_COST_PER_RUN"] = str(args.max_cost)  # reaches the MCP server
-    if hasattr(args, "budget"):
-        settings.session_budget = args.budget
-        os.environ["MONID_SESSION_BUDGET"] = str(args.budget)
-    if args.env_file:
-        os.environ["MONID_ENV_FILE"] = os.path.abspath(args.env_file)
-
+    _apply_flags(settings, args)
     command = args.command or "chat"
-    handlers = {"chat": cmd_chat, "ask": cmd_ask, "setup": cmd_setup, "install": cmd_install,
-                "doctor": cmd_doctor, "balance": cmd_balance, "spent": cmd_spent}
-    if command in ("chat", "ask", "balance") and not settings.monid_api_key:
+    if command in _NEEDS_KEY and not settings.monid_api_key:
         print(red("MONID_API_KEY is not set.") + " Run " + cyan("monid-bot setup"), file=sys.stderr)
         return 2
     try:
-        return handlers[command](settings, args)
+        return _COMMANDS[command](settings, args)
     except KeyboardInterrupt:
         print(file=sys.stderr)
         return 130
