@@ -147,7 +147,8 @@ class SetupTest(Session):
 
 class InstallAndDoctorTest(Session):
     def test_install_uses_the_configured_app_binaries(self):
-        code, _, err = self.run_cli("install", "gemini", "claude")
+        # The fakes are reachable only through CLAUDE_BIN / AGY_BIN, as with a custom install path.
+        code, _, err = self.run_cli("install", "gemini", "claude", env=self.env(PATH="/usr/bin:/bin"))
         self.assertEqual(code, 0, err)
         server = json.loads(mcp_command_json())
         self.assertEqual([(r["app"], r["argv"]) for r in read_records(self.record)], [

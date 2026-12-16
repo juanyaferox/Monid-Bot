@@ -13,7 +13,8 @@ import uuid
 
 from . import __version__
 from .backends import (
-    BackendError, ClaudeBackend, GeminiBackend, gemini_has_monid, install_commands, make_backend, parse_llm,
+    BackendError, ClaudeBackend, GeminiBackend, app_binary, app_installed, gemini_has_monid, install_commands,
+    make_backend, parse_llm,
 )
 from .config import DEFAULT_ENV_FILE, Settings, load_config, write_dotenv
 from .monid import MonidClient, MonidError, money
@@ -253,10 +254,10 @@ def _print_spent(settings: Settings, session: str | None) -> None:
 
 def cmd_install(settings: Settings, args) -> int:
     for target in args.targets or ["gemini"]:
+        if not app_installed(target):
+            print(red(f"  ✗ {app_binary(target)} not found; skipping {target}."))
+            continue
         for step in install_commands(target):
-            if not shutil.which(step[0]):
-                print(red(f"  ✗ {step[0]} not found; skipping {target}."))
-                break
             print(dim("  $ " + " ".join(step)))
             if subprocess.run(step).returncode != 0:
                 print(red(f"  ✗ Registering Monid in {target} failed."))

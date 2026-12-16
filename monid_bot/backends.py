@@ -71,6 +71,20 @@ def make_backend(settings: Settings, session: str, spec: str | None = None) -> "
     return cls(settings, session, model)
 
 
+# The one place that decides where each app's executable is.
+APP_BINARIES = {"claude": ("CLAUDE_BIN", "claude"), "gemini": ("AGY_BIN", "agy")}
+
+
+def app_binary(app: str) -> str:
+    """$CLAUDE_BIN / $AGY_BIN when set, else the command found on PATH."""
+    env_var, command = APP_BINARIES[app]
+    return os.environ.get(env_var) or shutil.which(command) or command
+
+
+def app_installed(app: str) -> bool:
+    return shutil.which(app_binary(app)) is not None
+
+
 def mcp_server_command() -> list[str]:
     """How the apps start the Monid MCP server: this interpreter, so the venv comes along."""
     return [sys.executable, "-m", "monid_bot.mcp_server"]
@@ -78,8 +92,6 @@ def mcp_server_command() -> list[str]:
 
 class Backend:
     name = "?"
-    binary_env = ""
-    binary_default = ""
 
     def __init__(self, settings: Settings, session: str, model: str | None = None):
         self.settings = settings
@@ -90,15 +102,18 @@ class Backend:
 
     @property
     def binary(self) -> str:
-        return os.environ.get(self.binary_env) or shutil.which(self.binary_default) or self.binary_default
+        return app_binary(self.name)
+
+    @property
+    def command_name(self) -> str:
+        return APP_BINARIES[self.name][1]
 
     @property
     def label(self) -> str:
         return f"{self.name}:{self.model}" if self.model else f"{self.name} (app default model)"
 
     def available(self) -> bool:
-        b = self.binary
-        return bool(shutil.which(b) or (os.path.isfile(b) and os.access(b, os.X_OK)))
+        return app_installed(self.name)
 
     def reset(self) -> None:
         self.conversation = None
@@ -120,7 +135,7 @@ class Backend:
     def ask(self, prompt: str, on_event: EventFn | None = None) -> TurnResult:
         on_event = on_event or (lambda kind, data: None)
         if not self.available():
-            raise BackendError(f"'{self.binary_default}' not found. {self.install_hint}")
+            raise BackendError(f"'{self.command_name}' not found. {self.install_hint}")
         self.prepare()
         state: dict = {"text": None, "ok": False, "conversation": None, "usage": {}}
         proc = subprocess.Popen(
@@ -158,7 +173,7 @@ class Backend:
             err = "".join(stderr_chunks).strip()
             if proc.returncode in (-9, 137):
                 err = f"timed out after {self.settings.turn_timeout:.0f}s"
-            raise BackendError(f"{self.binary_default} exited with code {proc.returncode}: {err[-1500:] or 'no output'}")
+            raise BackendError(f"{self.command_name} exited with code {proc.returncode}: {err[-1500:] or 'no output'}")
         return TurnResult(state["text"], state["ok"], self.conversation, state["usage"])
 
     install_hint = ""
@@ -166,8 +181,6 @@ class Backend:
 
 class ClaudeBackend(Backend):
     name = "claude"
-    binary_env = "CLAUDE_BIN"
-    binary_default = "claude"
     install_hint = "Install Claude Code (https://claude.com/claude-code) and sign in with your Claude subscription."
 
     @property
@@ -225,8 +238,6 @@ class ClaudeBackend(Backend):
 
 class GeminiBackend(Backend):
     name = "gemini"
-    binary_env = "AGY_BIN"
-    binary_default = "agy"
     install_hint = ("Install the Antigravity CLI (https://antigravity.google/product/antigravity-cli/), "
                     "run `agy login`, then `monid-bot install gemini`.")
 
@@ -317,18 +328,18 @@ def _text_of(content) -> str:
 def install_commands(target: str) -> list[list[str]]:
     server = mcp_server_command()
     if target == "gemini":
-        return [["agy", "mcp", "add", "monid", "--", *server]]
+        return [[app_binary("gemini"), "mcp", "add", "monid", "--", *server]]
     if target == "claude":
-        return [["claude", "mcp", "add", "--scope", "user", "monid", "--", *server]]
+        return [[app_binary("claude"), "mcp", "add", "--scope", "user", "monid", "--", *server]]
     raise ValueError("target must be claude or gemini")
 
 
 def gemini_has_monid() -> bool | None:
     """True if `agy mcp list` shows an enabled monid server; None if agy is missing."""
-    if not shutil.which(os.environ.get("AGY_BIN") or "agy"):
+    if not app_installed("gemini"):
         return None
     try:
-        out = subprocess.run([os.environ.get("AGY_BIN") or "agy", "mcp", "list"], capture_output=True,
+        out = subprocess.run([app_binary("gemini"), "mcp", "list"], capture_output=True,
                              text=True, timeout=30).stdout
     except (OSError, subprocess.TimeoutExpired):
         return False
