@@ -1,4 +1,5 @@
 import json
+import socket
 import tempfile
 import unittest
 from pathlib import Path
@@ -75,9 +76,25 @@ class RetryTest(unittest.TestCase):
         self.server.__exit__(None, None, None)
 
     def test_rate_limits_and_server_errors_are_retried(self):
-        self.server.failures["/v1/discover"] = [(429, {"Retry-After": "0"}), (503, {"Retry-After": "0"})]
+        self.server.failures["/v1/discover"] = [(429, {"Retry-After": "0.5"}), (503, {})]
+        slept = []
+        self.client.sleep = slept.append
         self.assertEqual(self.client.discover("x")["count"], 2)
         self.assertEqual(len([r for r in self.server.requests if r["path"] == "/v1/discover"]), 3)
+        self.assertEqual(slept, [0.5, 2])  # Retry-After when given, else exponential back-off
+
+    def test_unreachable_api_backs_off_then_fails(self):
+        with socket.socket() as sock:  # a port nothing listens on
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        client = MonidClient(GOOD_KEY, f"http://127.0.0.1:{port}")
+        slept = []
+        client.sleep = slept.append
+        with self.assertRaises(MonidError) as ctx:
+            client.discover("x")
+        self.assertEqual(ctx.exception.status, 0)
+        self.assertIn("Could not reach", ctx.exception.message)
+        self.assertEqual(slept, [1, 2])
 
     def test_retries_give_up(self):
         self.server.failures["/v1/discover"] = [(429, {"Retry-After": "0"})] * 3

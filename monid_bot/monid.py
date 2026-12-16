@@ -54,6 +54,7 @@ class MonidClient:
         self.run_timeout = run_timeout
         self.max_retries = max_retries
         self.poll_interval = 2.0  # first wait between polls of an async run; grows to 10s
+        self.sleep = time.sleep   # how retries wait (tests replace it)
 
     # -- transport -----------------------------------------------------------------
 
@@ -66,38 +67,35 @@ class MonidClient:
         timeout: float | None = None,
         retry: bool = True,
     ) -> tuple[int, Any, dict]:
+        """One API call, retried on rate limits, server errors and network errors when `retry`."""
         url = self.base_url + path
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        req_headers = {
+        request = urllib.request.Request(url, data=data, method=method, headers=self._headers(data, headers))
+        attempts = self.max_retries + 1 if retry else 1
+        last_error: Exception | None = None
+        for attempt in range(attempts):
+            final = attempt == attempts - 1
+            try:
+                status, payload, resp_headers = _send(request, timeout or self.timeout)
+            except _NETWORK_ERRORS as e:
+                last_error, delay = e, _backoff(attempt)
+            else:
+                if final or not _retryable(status, payload):
+                    return status, payload, resp_headers
+                delay = _retry_after(resp_headers, attempt)
+            if not final:
+                self.sleep(delay)
+        raise MonidError(0, f"Could not reach {url}: {last_error}")
+
+    def _headers(self, data: bytes | None, extra: dict | None) -> dict:
+        headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Accept": "application/json",
             "User-Agent": f"monid-bot/{__version__}",
         }
         if data is not None:
-            req_headers["Content-Type"] = "application/json"
-        if headers:
-            req_headers.update(headers)
-
-        attempts = self.max_retries + 1 if retry else 1
-        last_exc: Exception | None = None
-        for attempt in range(attempts):
-            req = urllib.request.Request(url, data=data, method=method, headers=req_headers)
-            try:
-                with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
-                    return resp.status, _parse(resp.read()), dict(resp.headers)
-            except urllib.error.HTTPError as e:
-                status, payload, resp_headers = e.code, _parse(e.read()), dict(e.headers or {})
-                retryable = status == 429 or (status in (500, 503) and not _is_run(payload))
-                if retryable and attempt < attempts - 1:
-                    time.sleep(_retry_after(resp_headers, attempt))
-                    continue
-                return status, payload, resp_headers
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-                last_exc = e
-                if attempt < attempts - 1:
-                    time.sleep(min(2 ** attempt, 8))
-                    continue
-        raise MonidError(0, f"Could not reach {url}: {last_exc}")
+            headers["Content-Type"] = "application/json"
+        return {**headers, **(extra or {})}
 
     def _call(self, method: str, path: str, body: dict | None = None, **kw) -> Any:
         status, payload, headers = self._request(method, path, body, **kw)
@@ -195,6 +193,27 @@ def _parse(raw: bytes) -> Any:
         return {"message": raw.decode("utf-8", "replace")[:2000]}
 
 
+_NETWORK_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError)
+
+
+def _send(request: urllib.request.Request, timeout: float) -> tuple[int, Any, dict]:
+    """One HTTP exchange. Error statuses come back as values; only network failures raise."""
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
+            return resp.status, _parse(resp.read()), dict(resp.headers)
+    except urllib.error.HTTPError as e:
+        return e.code, _parse(e.read()), dict(e.headers or {})
+
+
+def _retryable(status: int, payload: Any) -> bool:
+    # A 500 carrying a run object is the provider's error mirrored back, not Monid failing.
+    return status == 429 or (status in (500, 503) and not _is_run(payload))
+
+
+def _backoff(attempt: int) -> float:
+    return min(2 ** attempt, 8)
+
+
 def _is_run(payload: Any) -> bool:
     return isinstance(payload, dict) and "runId" in payload and "status" in payload
 
@@ -212,7 +231,7 @@ def _retry_after(headers: dict, attempt: int) -> float:
                 return min(float(v), 30.0)
             except ValueError:
                 break
-    return min(2 ** attempt, 8)
+    return _backoff(attempt)
 
 
 def money(amount: Any) -> float | None:
