@@ -233,7 +233,7 @@ class BackendTest(Env):
         with self.assertRaisesRegex(BackendError, "exited with code 4: no output"):
             self.replay("claude", ["noise"], FAKE_EXIT="4")
         self.settings.turn_timeout = 0.5
-        with self.assertRaisesRegex(BackendError, "timed out after"):
+        with self.assertRaisesRegex(BackendError, "timed out after 0.5s"):
             self.replay("claude", [], FAKE_SLEEP="5")
 
     def test_backend_classes(self):

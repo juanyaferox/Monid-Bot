@@ -54,6 +54,21 @@ class TurnResult:
     usage: dict = field(default_factory=dict)
 
 
+@dataclass
+class _Turn:
+    """What an app's output stream has said so far. text stays None until its final result."""
+    text: str | None = None
+    ok: bool = False
+    conversation: str | None = None
+    usage: dict = field(default_factory=dict)
+
+    def finish(self, text: str | None, stopped: str, usage: dict | None, turns) -> None:
+        self.text = text or ("" if self.ok else stopped)
+        usage = usage or {}
+        self.usage = {"input_tokens": usage.get("input_tokens"), "output_tokens": usage.get("output_tokens"),
+                      "turns": turns}
+
+
 def parse_llm(spec: str) -> tuple[str, str | None]:
     """'claude' / 'claude:sonnet' / 'gemini:gemini-4-neon-high' -> (backend, model)."""
     head, _, model = (spec or "claude").strip().partition(":")
@@ -126,57 +141,58 @@ class Backend:
     def command(self, prompt: str) -> list[str]:
         raise NotImplementedError
 
-    def handle_line(self, msg: dict, state: dict, on_event: EventFn) -> None:
-        raise NotImplementedError
+    # Which field of an output line names its kind, and which method handles each kind.
+    message_key = "type"
+    handlers: dict[str, str] = {}
+    install_hint = ""
+
+    def handle(self, msg: dict, turn: _Turn, on_event: EventFn) -> None:
+        method = self.handlers.get(msg.get(self.message_key))
+        if method:
+            getattr(self, method)(msg, turn, on_event)
 
     def prepare(self) -> None:
         self.workdir.mkdir(parents=True, exist_ok=True)
 
     def ask(self, prompt: str, on_event: EventFn | None = None) -> TurnResult:
-        on_event = on_event or (lambda kind, data: None)
         if not self.available():
             raise BackendError(f"'{self.command_name}' not found. {self.install_hint}")
         self.prepare()
-        state: dict = {"text": None, "ok": False, "conversation": None, "usage": {}}
-        proc = subprocess.Popen(
-            self.command(prompt), cwd=self.workdir, env=self.env(), stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-        )
-        stderr_chunks: list[str] = []
-        reader = threading.Thread(target=lambda: stderr_chunks.append(proc.stderr.read()), daemon=True)
-        reader.start()
-        timer = threading.Timer(self.settings.turn_timeout, proc.kill)
-        timer.start()
-        try:
-            for line in proc.stdout:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    msg = json.loads(line)
-                except ValueError:
-                    continue
-                self.handle_line(msg, state, on_event)
-            proc.wait()
-        except KeyboardInterrupt:
-            proc.kill()
-            proc.wait()
-            raise
-        finally:
-            timer.cancel()
-            reader.join(timeout=5)
-            proc.stdout.close()
-            proc.stderr.close()
-        if state["conversation"]:
-            self.conversation = state["conversation"]
-        if state["text"] is None:
-            err = "".join(stderr_chunks).strip()
-            if proc.returncode in (-9, 137):
-                err = f"timed out after {self.settings.turn_timeout:.0f}s"
-            raise BackendError(f"{self.command_name} exited with code {proc.returncode}: {err[-1500:] or 'no output'}")
-        return TurnResult(state["text"], state["ok"], self.conversation, state["usage"])
+        turn = _Turn()
+        on_event = on_event or _ignore
+        returncode, stderr = self._run(self.command(prompt), lambda msg: self.handle(msg, turn, on_event))
+        self.conversation = turn.conversation or self.conversation
+        if turn.text is None:
+            raise BackendError(self._failure(returncode, stderr))
+        return TurnResult(turn.text, turn.ok, self.conversation, turn.usage)
 
-    install_hint = ""
+    def _run(self, cmd: list[str], on_message: Callable[[dict], None]) -> tuple[int, str]:
+        """Run the app, passing each JSON line it prints to on_message. Returns (exit code, stderr)."""
+        stderr: list[str] = []
+        with subprocess.Popen(cmd, cwd=self.workdir, env=self.env(), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                              errors="replace") as proc:
+            reader = threading.Thread(target=lambda: stderr.append(proc.stderr.read()), daemon=True)
+            reader.start()
+            timer = threading.Timer(self.settings.turn_timeout, proc.kill)
+            timer.start()
+            try:
+                for msg in _json_lines(proc.stdout):
+                    on_message(msg)
+                proc.wait()
+            finally:
+                timer.cancel()
+                if proc.poll() is None:  # interrupted (Ctrl-C): don't leave the app running
+                    proc.kill()
+                reader.join(timeout=5)
+        return proc.returncode, "".join(stderr)
+
+    def _failure(self, returncode: int, stderr: str) -> str:
+        if returncode in (-9, 137):
+            detail = f"timed out after {self.settings.turn_timeout:g}s"
+        else:
+            detail = stderr.strip()[-1500:] or "no output"
+        return f"{self.command_name} exited with code {returncode}: {detail}"
 
 
 class ClaudeBackend(Backend):
@@ -209,31 +225,29 @@ class ClaudeBackend(Backend):
             cmd += ["--resume", self.conversation]
         return cmd
 
-    def handle_line(self, msg: dict, state: dict, on_event: EventFn) -> None:
-        kind = msg.get("type")
-        if kind == "system" and msg.get("subtype") == "init":
-            state["conversation"] = msg.get("session_id")
-            monid = next((s for s in msg.get("mcp_servers") or [] if s.get("name") == "monid"), None)
-            if not monid or monid.get("status") != "connected":
-                on_event("notice", {"message": f"Monid MCP server status: {monid.get('status') if monid else 'missing'}"})
-        elif kind == "assistant":
-            for block in (msg.get("message") or {}).get("content") or []:
-                if block.get("type") == "tool_use":
-                    on_event("tool_start", {"name": _short(block.get("name", "")), "arguments": block.get("input") or {}})
-        elif kind == "user":
-            for block in (msg.get("message") or {}).get("content") or []:
-                if isinstance(block, dict) and block.get("type") == "tool_result":
-                    on_event("tool_end", {"content": _text_of(block.get("content")), "is_error": bool(block.get("is_error"))})
-        elif kind == "result":
-            state["conversation"] = msg.get("session_id") or state["conversation"]
-            state["ok"] = msg.get("subtype") == "success" and not msg.get("is_error")
-            text = msg.get("result")
-            if not text and not state["ok"]:
-                text = f"(Claude Code stopped: {msg.get('subtype')}; {'; '.join(msg.get('errors') or [])})"
-            state["text"] = text or ""
-            usage = msg.get("usage") or {}
-            state["usage"] = {"input_tokens": usage.get("input_tokens"), "output_tokens": usage.get("output_tokens"),
-                              "turns": msg.get("num_turns")}
+    handlers = {"system": "_on_system", "assistant": "_on_assistant", "user": "_on_user", "result": "_on_result"}
+
+    def _on_system(self, msg: dict, turn: _Turn, on_event: EventFn) -> None:
+        if msg.get("subtype") != "init":
+            return
+        turn.conversation = msg.get("session_id")
+        status = next((s.get("status") for s in msg.get("mcp_servers") or [] if s.get("name") == "monid"), "missing")
+        if status != "connected":
+            on_event("notice", {"message": f"Monid MCP server status: {status}"})
+
+    def _on_assistant(self, msg: dict, _turn: _Turn, on_event: EventFn) -> None:
+        for block in _blocks(msg, "tool_use"):
+            on_event("tool_start", {"name": _short(block.get("name", "")), "arguments": block.get("input") or {}})
+
+    def _on_user(self, msg: dict, _turn: _Turn, on_event: EventFn) -> None:
+        for block in _blocks(msg, "tool_result"):
+            on_event("tool_end", {"content": _text_of(block.get("content")), "is_error": bool(block.get("is_error"))})
+
+    def _on_result(self, msg: dict, turn: _Turn, _on_event: EventFn) -> None:
+        turn.conversation = msg.get("session_id") or turn.conversation
+        turn.ok = msg.get("subtype") == "success" and not msg.get("is_error")
+        stopped = f"(Claude Code stopped: {msg.get('subtype')}; {'; '.join(msg.get('errors') or [])})"
+        turn.finish(msg.get("result"), stopped, msg.get("usage"), msg.get("num_turns"))
 
 
 class GeminiBackend(Backend):
@@ -276,38 +290,62 @@ class GeminiBackend(Backend):
             cmd += ["--conversation", self.conversation]
         return cmd
 
-    def handle_line(self, msg: dict, state: dict, on_event: EventFn) -> None:
-        event = msg.get("event")
-        if event == "init":
-            state["conversation"] = msg.get("conversation_id")
-        elif event == "step_update":
-            step = msg.get("step_update") or {}
-            state["conversation"] = step.get("conversation_id") or state["conversation"]
-            if step.get("step_type") != "tool":
-                return
-            info = step.get("tool_info") or {}
-            params = info.get("parameters") or {}
-            if step.get("tool_name") == "call_mcp_tool":
-                name, args = params.get("ToolName", "?"), params.get("Arguments") or {}
-            else:
-                name, args = step.get("tool_name", "?"), params
-            if step.get("state") == "ACTIVE":
-                on_event("tool_start", {"name": name, "arguments": args})
-            elif step.get("state") in ("DONE", "ERROR", "FAILED", "CANCELED"):
-                if step.get("tool_name") == "call_mcp_tool":
-                    on_event("tool_end", {"content": str(info.get("output") or ""),
-                                          "is_error": step.get("state") != "DONE"})
-        elif event == "result":
-            result = msg.get("result") or {}
-            state["conversation"] = result.get("conversation_id") or state["conversation"]
-            state["ok"] = result.get("status") == "SUCCESS"
-            text = result.get("response")
-            if not text and not state["ok"]:
-                text = f"(Antigravity stopped: {result.get('status')} {result.get('error') or ''})".strip()
-            state["text"] = text or ""
-            usage = result.get("usage") or {}
-            state["usage"] = {"input_tokens": usage.get("input_tokens"), "output_tokens": usage.get("output_tokens"),
-                              "turns": result.get("num_turns")}
+    message_key = "event"
+    handlers = {"init": "_on_init", "step_update": "_on_step", "result": "_on_result"}
+
+    def _on_init(self, msg: dict, turn: _Turn, _on_event: EventFn) -> None:
+        turn.conversation = msg.get("conversation_id")
+
+    def _on_step(self, msg: dict, turn: _Turn, on_event: EventFn) -> None:
+        step = msg.get("step_update") or {}
+        turn.conversation = step.get("conversation_id") or turn.conversation
+        if step.get("step_type") != "tool":
+            return
+        name, args, is_monid = _tool_call_of(step)
+        state = step.get("state")
+        if state == "ACTIVE":
+            on_event("tool_start", {"name": name, "arguments": args})
+        elif is_monid and state in _STEP_ENDED:
+            output = (step.get("tool_info") or {}).get("output")
+            on_event("tool_end", {"content": str(output or ""), "is_error": state != "DONE"})
+
+    def _on_result(self, msg: dict, turn: _Turn, _on_event: EventFn) -> None:
+        result = msg.get("result") or {}
+        turn.conversation = result.get("conversation_id") or turn.conversation
+        turn.ok = result.get("status") == "SUCCESS"
+        stopped = f"(Antigravity stopped: {result.get('status')} {result.get('error') or ''})".strip()
+        turn.finish(result.get("response"), stopped, result.get("usage"), result.get("num_turns"))
+
+
+_STEP_ENDED = ("DONE", "ERROR", "FAILED", "CANCELED")
+
+
+def _ignore(_kind: str, _data: dict) -> None:
+    pass
+
+
+def _json_lines(stream):
+    """The JSON objects in an app's output; other lines (progress noise) are skipped."""
+    for line in stream:
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(msg, dict):
+            yield msg
+
+
+def _blocks(msg: dict, block_type: str) -> list[dict]:
+    content = (msg.get("message") or {}).get("content") or []
+    return [b for b in content if isinstance(b, dict) and b.get("type") == block_type]
+
+
+def _tool_call_of(step: dict) -> tuple[str, dict, bool]:
+    """(tool name, arguments, is it a Monid call) for an Antigravity tool step."""
+    params = (step.get("tool_info") or {}).get("parameters") or {}
+    if step.get("tool_name") == "call_mcp_tool":
+        return params.get("ToolName", "?"), params.get("Arguments") or {}, True
+    return step.get("tool_name", "?"), params, False
 
 
 def _short(tool_name: str) -> str:
