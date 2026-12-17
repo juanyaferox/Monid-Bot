@@ -133,11 +133,31 @@ class SetupTest(Session):
         self.assertEqual(added, [["mcp", "add", "monid", "--", *json.loads(mcp_command_json())]])
 
     def test_setup_keeps_a_working_key_and_defaults(self):
-        code, _, err = self.run_cli("setup", inputs=["", "", ""])
+        code, out, err = self.run_cli("setup", inputs=["", "", ""])
         self.assertEqual(code, 0, err)
+        self.assertIn("Installed: claude, gemini", out)
+        self.assertNotIn("Register Monid in Antigravity", out)  # already registered
         with mock.patch.dict(os.environ, {}, clear=True):
             saved = load_dotenv(self.config)
         self.assertEqual(saved, {"LLM": "claude", "MONID_MAX_COST_PER_RUN": "0.1", "MONID_SESSION_BUDGET": "1.0"})
+
+    def test_setup_default_app_follows_what_is_installed(self):
+        self.run_cli("setup", inputs=["", "", ""], env=self.env(LLM="gemini:gemini-4-neon-high"))
+        self.assertIn("LLM=gemini:gemini-4-neon-high", self.config.read_text())   # kept: agy is installed
+        _, out, _ = self.run_cli("setup", inputs=["", "", ""],
+                                 env=self.env(LLM="gemini", AGY_BIN="/nope/agy", PATH="/usr/bin:/bin"))
+        self.assertIn("LLM=claude", self.config.read_text())                       # agy missing: claude
+        self.assertNotIn("Register Monid in Antigravity", out)
+        _, out, _ = self.run_cli("setup", inputs=["", "", ""],
+                                 env=self.env(AGY_BIN="/nope/agy", CLAUDE_BIN="/nope/claude", PATH="/usr/bin:/bin"))
+        self.assertIn("Installed: none", out)
+
+    def test_setup_registration_answer(self):
+        for answer, expected in (("", 1), ("n", 0), ("yes", 1)):
+            self.record.unlink(missing_ok=True)
+            self.run_cli("setup", inputs=["", "", "", answer], env=self.env(FAKE_AGY_NO_MONID="1"))
+            added = [r for r in read_records(self.record) if r["argv"][:2] == ["mcp", "add"]]
+            self.assertEqual(len(added), expected, f"answer {answer!r}")
 
     def test_setup_rejects_an_unknown_app(self):
         code, _, err = self.run_cli("setup", inputs=["openai"])
@@ -159,10 +179,34 @@ class InstallAndDoctorTest(Session):
     def test_doctor_live_asks_each_app(self):
         code, out, err = self.run_cli("doctor", "--live", env=self.env(FAKE_ANSWER="$4.20"))
         self.assertEqual(code, 0, err)
-        self.assertIn("9.9.9 (Claude Code)", out)
+        self.assertIn("  ✓ 9.9.9 (Claude Code)\n", out)
         self.assertIn("Live check: claude", out)
         self.assertIn("Live check: gemini", out)
         self.assertEqual(out.count("✓ $4.20"), 2)
+
+    def test_doctor_live_fails_when_an_app_fails(self):
+        code, out, _ = self.run_cli("doctor", "--live", env=self.env(FAKE_FAIL="1"))
+        self.assertEqual(code, 1)
+        self.assertIn("✗ claude exited with code 3", out)
+
+    def test_install_failure(self):
+        code, out, _ = self.run_cli("install", env=self.env(FAKE_FAIL="1"))
+        self.assertEqual(code, 1)
+        self.assertIn("Registering Monid in gemini failed", out)
+
+    def test_ask_exit_code_follows_the_answer(self):
+        lines = json.dumps([{"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["x"]}])
+        code, out, _ = self.run_cli("ask", "hi", env=self.env(FAKE_LINES=lines))
+        self.assertEqual(code, 1)
+        self.assertIn("Claude Code stopped", out)
+
+    def test_spent_ignores_entries_without_a_cost(self):
+        runs = self.root / "runs"
+        runs.mkdir()
+        (runs / "ledger.jsonl").write_text(json.dumps({"session": "a", "costUsd": 0.25}) + "\n"
+                                           + json.dumps({"session": "a", "status": "STOPPED"}) + "\n")
+        _, out, _ = self.run_cli("spent")
+        self.assertIn("total all time (2 runs): $0.25", out)
 
     def test_doctor_reports_problems(self):
         code, out, _ = self.run_cli("doctor", env=self.env(MONID_API_KEY=None, CLAUDE_BIN="/nope/claude",
@@ -231,6 +275,22 @@ class PrinterTest(unittest.TestCase):
             '  → read_file {"Path": "/a"}',
             "  ! heads up",
         ])
+
+    def test_errors_and_non_ascii_arguments(self):
+        lines = self.lines(self.end({"error": "nope"}, is_error=False),
+                           ("tool_end", {"content": json.dumps({"message": "odd"}), "is_error": True}),
+                           ("tool_start", {"name": "read_file", "arguments": {"Path": "/tmp/café"}}))
+        self.assertEqual(lines, ["    ✗ nope", '    ✗ {"message": "odd"}', '  → read_file {"Path": "/tmp/café"}'])
+
+    def test_run_lines_are_green_only_for_real_data(self):
+        def color(**result):
+            with mock.patch.object(cli, "_COLOR", True):
+                return self.lines(self.end({"runId": "R", "costUsd": 0, **result}))[0][4:9]
+        green, yellow = "\x1b[32m", "\x1b[33m"
+        self.assertEqual(color(status="COMPLETED"), green)
+        self.assertEqual(color(status="COMPLETED", providerHttpStatus=399), green)
+        self.assertEqual(color(status="COMPLETED", providerHttpStatus=400), yellow)
+        self.assertEqual(color(status="BLOCKED"), yellow)
 
     def test_quiet_and_verbose(self):
         start = ("tool_start", {"name": "monid_balance", "arguments": {}})

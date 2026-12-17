@@ -10,7 +10,7 @@ from unittest import mock
 from monid_bot import cli
 from monid_bot.config import load_dotenv, write_dotenv
 
-from .fake_apps import mcp_command_json, read_records, write_fake_apps
+from .fake_apps import mcp_command_json, prompts, read_records, write_fake_apps
 from .fakes import GOOD_KEY, FakeMonid
 
 
@@ -75,6 +75,7 @@ class CliTest(unittest.TestCase):
             self.assertIn("Monid spent: $0.003", err)
             self.assertEqual(read_records(self.root / "record.jsonl")[0]["argv"][-1], "haiku")
             code, out, _ = self.run_cli("spent", env=env)
+            self.assertEqual(code, 0)
             self.assertIn("pdl /company/enrich", out)
             self.assertIn("all time (1 runs): $0.003", out)
 
@@ -84,7 +85,8 @@ class CliTest(unittest.TestCase):
             code, out, err = self.run_cli("--max-cost", "0.02", "ask", "balance?", env=env)
             self.assertEqual(code, 0, err)
             self.assertEqual(out.strip(), "Your balance is $4.20.")
-            record = read_records(self.root / "record.jsonl")[0]
+            self.assertNotIn("Monid spent", err)  # nothing paid, nothing to report
+            record = prompts(read_records(self.root / "record.jsonl"))[0]
             self.assertEqual(record["app"], "agy")
             self.assertEqual(record["env"]["MONID_MAX_COST_PER_RUN"], "0.02")
 

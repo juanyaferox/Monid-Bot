@@ -6,13 +6,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from monid_bot.backends import BackendError, ClaudeBackend, GeminiBackend, make_backend, parse_llm
+from monid_bot.backends import (
+    BackendError, ClaudeBackend, GeminiBackend, app_binary, gemini_has_monid, make_backend, parse_llm,
+)
 from monid_bot.config import Settings
 from monid_bot.mcp_server import INSTRUCTIONS, Server
 from monid_bot.monid import MonidClient
 from monid_bot.tools import Ledger, MonidToolbox, tool_specs
 
-from .fake_apps import mcp_command_json, read_records, write_fake_apps
+from .fake_apps import mcp_command_json, prompts, read_records, write_fake_apps
 from .fakes import GOOD_KEY, FakeMonid
 
 
@@ -48,11 +50,12 @@ class Env(unittest.TestCase):
 
 
 class McpServerTest(Env):
-    def serve(self, *messages):
+    def serve(self, *messages, toolbox=None):
         client = MonidClient(GOOD_KEY, self.monid.url)
-        toolbox = MonidToolbox(client, self.settings, session_id="s", call_prefix="p-")
+        toolbox = toolbox or MonidToolbox(client, self.settings, session_id="s", call_prefix="p-")
         out = io.StringIO()
-        Server(toolbox, tool_specs(), out=out).serve(io.StringIO("".join(json.dumps(m) + "\n" for m in messages)))
+        lines = "".join((m if isinstance(m, str) else json.dumps(m)) + "\n" for m in messages)
+        Server(toolbox, tool_specs(), out=out).serve(io.StringIO(lines))
         return [json.loads(line) for line in out.getvalue().splitlines()]
 
     def test_handshake_list_and_call(self):
@@ -68,11 +71,14 @@ class McpServerTest(Env):
         self.assertEqual(len(replies), 4)  # the notification gets no reply
         init = by_id[1]["result"]
         self.assertEqual(init["protocolVersion"], "2025-06-18")
+        self.assertEqual(init["capabilities"], {"tools": {"listChanged": False}})
         self.assertEqual(init["instructions"], INSTRUCTIONS)
         tools = {t["name"]: t for t in by_id[2]["result"]["tools"]}
         self.assertEqual(set(tools), {"monid_discover", "monid_inspect", "monid_run", "monid_get_run", "monid_balance"})
-        self.assertTrue(tools["monid_discover"]["annotations"]["readOnlyHint"])
-        self.assertFalse(tools["monid_run"]["annotations"]["readOnlyHint"])
+        self.assertEqual(tools["monid_discover"]["annotations"], {"readOnlyHint": True, "openWorldHint": True,
+                                                                 "destructiveHint": False, "idempotentHint": True})
+        self.assertEqual(tools["monid_run"]["annotations"], {"readOnlyHint": False, "openWorldHint": True,
+                                                            "destructiveHint": False, "idempotentHint": False})
         self.assertEqual(tools["monid_run"]["inputSchema"]["required"], ["provider", "endpoint"])
         call = by_id[3]["result"]
         self.assertFalse(call["isError"])
@@ -93,6 +99,31 @@ class McpServerTest(Env):
         self.assertEqual(by_id[3]["error"]["code"], -32601)
         self.assertTrue(by_id[4]["result"]["isError"])
         self.assertIn("MAX_COST_EXCEEDED", by_id[4]["result"]["content"][0]["text"])
+
+    def test_bad_lines_and_crashes_get_error_replies(self):
+        class Broken(MonidToolbox):
+            def execute(self, name, args, call_id=""):
+                raise RuntimeError("boom")
+        broken = Broken(MonidClient(GOOD_KEY, self.monid.url), self.settings)
+        replies = self.serve("this is not json",
+                             {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "monid_balance"}},
+                             toolbox=broken)
+        self.assertEqual(replies[0], {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+        self.assertEqual(replies[1]["error"], {"code": -32603, "message": "Internal error: boom"})
+
+    def test_pings_are_answered_while_a_run_is_in_progress(self):
+        self.monid.delays["/v1/run"] = 0.5
+        replies = self.serve(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": "monid_run", "arguments": {"provider": "pdl", "endpoint": "/company/enrich"}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+        )
+        self.assertEqual([r["id"] for r in replies], [2, 1])
+
+    def test_no_resources_or_prompts(self):
+        replies = self.serve({"jsonrpc": "2.0", "id": 1, "method": "resources/list"},
+                             {"jsonrpc": "2.0", "id": 2, "method": "prompts/list"})
+        self.assertEqual([r["result"] for r in replies], [{"resources": []}, {"prompts": []}])
 
     def test_idempotency_keys_differ_between_server_processes(self):
         client = MonidClient(GOOD_KEY, self.monid.url)
@@ -153,12 +184,15 @@ class BackendTest(Env):
 
     def test_gemini_turns_lock_down_the_session(self):
         os.environ["FAKE_ANSWER"] = "Balance is $4.20."
+        os.environ["FAKE_TOOL"], os.environ["FAKE_ARGS"] = "monid_discover", json.dumps({"query": "maps"})
         b = self.backend("gemini:gemini-4-neon-high")
         events = []
         turn = b.ask("balance?", lambda k, d: events.append((k, d)))
         self.assertEqual(turn.text.strip(), "Balance is $4.20.")
         b.ask("thanks")
-        first, second = read_records(self.record)
+        records = read_records(self.record)
+        self.assertEqual(len(records) - len(prompts(records)), 1)  # registration checked once per chat
+        first, second = prompts(records)
         argv = first["argv"]
         settings = json.loads(argv[argv.index("--settings") + 1])
         self.assertEqual(settings["permissions"]["allow"], ["mcp(monid/*)"])
@@ -170,7 +204,59 @@ class BackendTest(Env):
         self.assertEqual(second["argv"][second["argv"].index("--conversation") + 1], "agy-conv-1")
         self.assertIsNone(first["env"]["GEMINI_API_KEY"])
         self.assertEqual(first["env"]["MONID_BOT_SESSION"], "bot-test")
-        self.assertEqual(events[0][1]["name"], "monid_balance")
+        self.assertEqual(events[0][1], {"name": "monid_discover", "arguments": {"query": "maps"}})
+
+    def test_conversation_ids_follow_the_latest_message(self):
+        turn, _ = self.replay("claude", [
+            {"type": "system", "subtype": "init", "session_id": "s1", "mcp_servers": [{"name": "monid", "status": "connected"}]},
+            {"type": "result", "subtype": "success", "result": "a", "session_id": "s2"}])
+        self.assertEqual(turn.conversation, "s2")
+        turn, _ = self.replay("claude", [
+            {"type": "system", "subtype": "init", "session_id": "s1", "mcp_servers": [{"name": "monid", "status": "connected"}]},
+            {"type": "result", "subtype": "success", "result": "a"}])
+        self.assertEqual(turn.conversation, "s1")
+        step = {"event": "step_update", "step_update": {"conversation_id": "c1", "step_type": "agent_response"}}
+        turn, _ = self.replay("gemini", [step, {"event": "result", "result": {"status": "SUCCESS", "response": "a"}}])
+        self.assertEqual(turn.conversation, "c1")
+        turn, _ = self.replay("gemini", [step, {"event": "result", "result": {"status": "SUCCESS", "response": "a",
+                                                                             "conversation_id": "c2"}}])
+        self.assertEqual(turn.conversation, "c2")
+
+    def test_a_success_marked_as_error_is_not_ok(self):
+        turn, _ = self.replay("claude", [{"type": "result", "subtype": "success", "is_error": True, "result": "half"}])
+        self.assertEqual((turn.ok, turn.text), (False, "half"))
+
+    def test_odd_content_blocks_are_skipped(self):
+        _, events = self.replay("claude", [
+            {"type": "assistant", "message": {"content": ["plain text", {"type": "text", "text": "hi"},
+                                                         {"type": "tool_use", "name": "mcp__monid__monid_balance"}]}},
+            {"type": "user", "message": {"content": ["x", {"type": "tool_result", "content": "ok"}]}},
+            {"type": "result", "subtype": "success", "result": "done"}])
+        self.assertEqual(events, [("tool_start", {"name": "monid_balance", "arguments": {}}),
+                                  ("tool_end", {"content": "ok", "is_error": False})])
+
+    def test_where_the_apps_are(self):
+        os.environ.pop("CLAUDE_BIN")
+        os.environ["PATH"] = "/usr/bin:/bin"
+        self.assertEqual(app_binary("claude"), "claude")      # not installed: the bare command name
+        with self.assertRaisesRegex(BackendError, "^'claude' not found"):
+            self.backend("claude").ask("hi")
+        os.environ["PATH"] = str(Path(self.apps["claude"]).parent)
+        self.assertEqual(app_binary("claude"), self.apps["claude"])   # found on PATH
+        os.environ["CLAUDE_BIN"] = "/custom/claude"
+        self.assertEqual(app_binary("claude"), "/custom/claude")      # the variable wins
+
+    def test_monid_registration_states(self):
+        self.assertTrue(gemini_has_monid())
+        os.environ["FAKE_AGY_MONID_STATUS"] = "disabled"
+        self.assertFalse(gemini_has_monid())
+        broken = Path(self.tmp.name) / "broken-agy"
+        broken.write_bytes(b"\x00\x01 not a program")
+        broken.chmod(0o755)
+        os.environ["AGY_BIN"] = str(broken)
+        self.assertFalse(gemini_has_monid())      # can't run: not registered, no crash
+        os.environ["AGY_BIN"] = "/nonexistent/agy"
+        self.assertIsNone(gemini_has_monid())     # not installed at all
 
     def test_gemini_needs_monid_registered(self):
         os.environ["FAKE_AGY_NO_MONID"] = "1"
@@ -230,7 +316,7 @@ class BackendTest(Env):
                                   ("tool_end", {"content": "boom", "is_error": True})])
 
     def test_no_result_and_timeouts_raise(self):
-        with self.assertRaisesRegex(BackendError, "exited with code 4: no output"):
+        with self.assertRaisesRegex(BackendError, "^claude exited with code 4: no output"):
             self.replay("claude", ["noise"], FAKE_EXIT="4")
         self.settings.turn_timeout = 0.5
         with self.assertRaisesRegex(BackendError, "timed out after 0.5s"):

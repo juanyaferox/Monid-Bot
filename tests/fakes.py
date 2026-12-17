@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
 
@@ -85,6 +86,7 @@ class FakeMonid(_Server):
         self.run_counter = 0
         self.failures: dict[str, list[tuple[int, dict]]] = {}  # path -> (status, headers) to answer first
         self.stuck: set[str] = set()  # async runs that never finish
+        self.delays: dict[str, float] = {}  # path -> seconds to wait before answering
         super().__init__(self._handle)
 
     def runs(self) -> list[dict]:
@@ -94,6 +96,7 @@ class FakeMonid(_Server):
         if h.headers.get("Authorization") != f"Bearer {GOOD_KEY}":
             return h.send_json(401, {"code": 401, "message": "Invalid API key"})
         path, body = h.path, h.body or {}
+        time.sleep(self.delays.get(path, 0))
         if self.failures.get(path):
             status, headers = self.failures[path].pop(0)
             return h.send_json(status, {"code": status, "message": "try again"}, headers)
@@ -101,6 +104,10 @@ class FakeMonid(_Server):
             return h.send_json(200, {"type": "API_KEY", "workspaceId": "org_test"})
         if path == "/v1/wallet/balance":
             return h.send_json(200, {"balance": {"value": 4.2, "currency": "USD"}, "held": {"value": 0, "currency": "USD"}})
+        if path == "/v1/discover" and body.get("query") == "long descriptions":
+            return h.send_json(200, {"query": "long descriptions", "count": 2, "results": [
+                {"provider": "a", "endpoint": "/300", "description": "d" * 300, "price": PRICE, "tags": []},
+                {"provider": "b", "endpoint": "/301", "description": "e" * 301, "price": PRICE, "tags": []}]})
         if path == "/v1/discover":
             return h.send_json(200, {"query": body.get("query"), "count": 2, "results": [
                 {"provider": "pdl", "endpoint": "/company/enrich", "description": "Company firmographics",
@@ -111,11 +118,16 @@ class FakeMonid(_Server):
             ]})
         if path == "/v1/inspect":
             ep = body.get("endpoint")
-            schema = ({"queryParams": {"type": "object", "properties": {"website": {"type": "string"}}}}
-                      if ep == "/company/enrich" else
-                      {"body": {"type": "object", "properties": {"maxItems": {"type": "number"}}}, "bodyType": "json"})
+            schemas = {
+                "/company/enrich": {"queryParams": {"type": "object", "properties": {"website": {"type": "string"}}}},
+                "/huge-schema": {"body": {"x": "a" * 20000}},
+                "/exact-schema": {"x": "a" * 9991},  # exactly 10000 characters of JSON
+            }
+            schema = schemas.get(ep, {"body": {"type": "object", "properties": {"maxItems": {"type": "number"}}},
+                                      "bodyType": "json"})
+            price = {**PRICE, "notes": ["min 10 results"]} if ep == "/noted" else PRICE
             return h.send_json(200, {"id": "insp1", "provider": body.get("provider"), "endpoint": ep, "method": "GET",
-                                     "description": "desc", "input": schema, "price": PRICE, "notes": ["be nice"],
+                                     "description": "desc", "input": schema, "price": price, "notes": ["be nice"],
                                      "tags": ["verified"], "hints": {"x": "curl ..."}})
         if path == "/v1/run":
             self.run_counter += 1
@@ -150,6 +162,16 @@ class FakeMonid(_Server):
                 items = [{"i": i, "text": "y" * 200} for i in range(100)]
                 return h.send_json(200, {**base, "status": "COMPLETED", "output": {"total": 100, "items": items},
                                          "providerResponse": {"httpStatus": 200}, "cost": {"value": 0.01}})
+            if ep == "/conflict":
+                return h.send_json(409, {"code": 409, "message": "Run conflict", "status": "CONFLICT"})
+            simple = {"/unicode": {"name": "Café 東京"}, "/exact-3000": "x" * 2998,
+                      "/cjk": [{"t": "中" * 100} for _ in range(20)]}
+            if ep in simple:
+                return h.send_json(200, {**base, "status": "COMPLETED", "output": simple[ep],
+                                         "providerResponse": {"httpStatus": 200}, "cost": {"value": 0.001}})
+            if ep == "/provider-400":
+                return h.send_json(400, {**base, "status": "COMPLETED", "output": None,
+                                         "providerResponse": {"httpStatus": 400, "error": {"message": "bad input"}}})
             if ep == "/many-small":
                 return h.send_json(200, {**base, "status": "COMPLETED", "output": [{"i": i} for i in range(1000)],
                                          "providerResponse": {"httpStatus": 200}, "cost": {"value": 0.01}})

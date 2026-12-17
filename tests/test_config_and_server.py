@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from monid_bot.config import load_config, load_dotenv
+from monid_bot.config import DATA_DIR, Settings, load_config, load_dotenv, write_dotenv
 from monid_bot.mcp_server import build_server
 
 
@@ -14,16 +14,33 @@ class DotenvTest(unittest.TestCase):
             env = Path(tmp) / "x.env"
             env.write_text("\n".join([
                 "# a comment", "", "not a pair", "PLAIN=1", "export EXPORTED=yes", 'DOUBLE="a b # c"',
-                "SINGLE='q'", "TRAILING=value # note", "SPACED = 2 ", "EMPTY=",
+                "SINGLE='q'", "TRAILING=value # note", "SPACED = 2 ", "EMPTY=", "# COMMENTED=1",
+                'QUOTED_EMPTY=""', 'HALF="abc',
             ]))
             with mock.patch.dict(os.environ, {"PLAIN": "from-env"}, clear=True):
                 loaded = load_dotenv(env)
                 self.assertEqual(os.environ["PLAIN"], "from-env")  # the environment wins
             self.assertEqual(loaded, {"PLAIN": "1", "EXPORTED": "yes", "DOUBLE": "a b # c", "SINGLE": "q",
-                                      "TRAILING": "value", "SPACED": "2", "EMPTY": ""})
+                                      "TRAILING": "value", "SPACED": "2", "EMPTY": "", "QUOTED_EMPTY": "",
+                                      "HALF": '"abc'})
             with mock.patch.dict(os.environ, {"PLAIN": "from-env"}, clear=True):
                 load_dotenv(env, override=True)
                 self.assertEqual(os.environ["PLAIN"], "1")
+
+    def test_write_dotenv_updates_in_place_and_creates_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = Path(tmp) / "new" / "dir" / "config.env"
+            write_dotenv(env, {"LLM": "claude"})
+            env.write_text("# LLM=commented\nLLM=claude\nOTHER=1\n")
+            write_dotenv(env, {"LLM": "gemini"})
+            self.assertEqual(env.read_text(), "# LLM=commented\nLLM=gemini\nOTHER=1\n")
+
+    def test_settings_defaults(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            s = Settings.from_env()
+        self.assertEqual((s.llm, s.max_cost_per_run, s.session_budget, s.simple_schemas, s.run_timeout,
+                          s.max_result_chars, s.turn_timeout, s.output_dir, s.monid_api_key),
+                         ("claude", 0.10, 1.00, False, 300.0, 12000, 900.0, DATA_DIR / "runs", None))
 
     def test_load_config_reads_cwd_env_then_user_config(self):
         with tempfile.TemporaryDirectory() as tmp:

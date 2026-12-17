@@ -85,14 +85,14 @@ out({"type": "result", "subtype": "success", "is_error": False, "result": ANSWER
 _AGY = r'''
 APP = "agy"
 args = sys.argv[1:]
+record()
 if args[:2] == ["mcp", "list"]:
     if os.environ.get("FAKE_AGY_NO_MONID"):
         print("No MCP servers configured.")
     else:
         print("NAME   TYPE   STATUS   COMMAND/URL")
-        print("monid  stdio  enabled  python -m monid_bot.mcp_server")
+        print(f"monid  stdio  {os.environ.get('FAKE_AGY_MONID_STATUS', 'enabled')}  python -m monid_bot.mcp_server")
     sys.exit(0)
-record()
 if args[:2] == ["mcp", "add"]:
     print("Added MCP server")
     sys.exit(0)
@@ -129,8 +129,13 @@ def read_records(path: Path) -> list[dict]:
     return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
 
 
+def prompts(records: list[dict]) -> list[dict]:
+    """Only the print-mode runs (questions), not `mcp list` / `mcp add` / `--version`."""
+    return [r for r in records if "-p" in r["argv"]]
+
+
 def mcp_command_json() -> str:
     return json.dumps([sys.executable, "-m", "monid_bot.mcp_server"])
 
 
-__all__ = ["write_fake_apps", "read_records", "mcp_command_json", "os"]
+__all__ = ["write_fake_apps", "read_records", "prompts", "mcp_command_json", "os"]

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from monid_bot.config import Settings
 from monid_bot.monid import MonidClient, MonidError, describe_price, estimate_price, money, run_cost_usd
+from monid_bot import tools
 from monid_bot.tools import MonidToolbox, tool_specs
 
 from .fakes import GOOD_KEY, FakeMonid
@@ -24,6 +25,8 @@ class MonidClientTest(unittest.TestCase):
         data = self.client.discover("company info", limit=100)
         self.assertEqual(data["count"], 2)
         self.assertEqual(self.server.requests[-1]["body"], {"query": "company info", "limit": 40})
+        self.client.discover("x", limit=0)
+        self.assertEqual(self.server.requests[-1]["body"]["limit"], 1)
         info = self.client.inspect("pdl", "/company/enrich")
         self.assertIn("queryParams", info["input"])
 
@@ -71,6 +74,13 @@ class MonidClientTest(unittest.TestCase):
         slept.clear()
         self.client.wait_for_run(run["runId"], timeout=30, initial_interval=4, max_interval=6)
         self.assertEqual(slept, [4, 6, 6, 6, 6, 2])
+
+    def test_describe_price_edge_cases(self):
+        self.assertEqual(describe_price({"type": "PER_CALL", "amount": {"value": 0.5, "currency": "EUR"}}),
+                         "0.5 EUR per call")
+        self.assertEqual(describe_price({"type": "PER_CALL"}), "per call")
+        self.assertEqual(describe_price({}), "unknown price")
+        self.assertEqual(describe_price(None), "unknown price")
 
     def test_describe_price(self):
         self.assertEqual(describe_price({"type": "PER_CALL", "amount": {"value": 0.003, "currency": "USD"}}),
@@ -123,6 +133,18 @@ class RetryTest(unittest.TestCase):
         self.server.failures["/v1/run"] = [(503, {"Retry-After": "0"})]
         self.assertEqual(self.client.run("pdl", "/company/enrich", idempotency_key="k")["status"], "COMPLETED")
 
+    def test_requests_time_out(self):
+        self.server.delays["/v1/discover"] = 1.0
+        self.client.timeout, self.client.max_retries = 0.2, 0
+        with self.assertRaises(MonidError) as ctx:
+            self.client.discover("x")
+        self.assertEqual(ctx.exception.status, 0)
+
+    def test_an_error_body_with_a_status_field_is_still_an_error(self):
+        with self.assertRaises(MonidError) as ctx:
+            self.client.run("pdl", "/conflict")
+        self.assertEqual((ctx.exception.status, ctx.exception.message), (409, "Run conflict"))
+
     def test_errors_carry_the_request_id(self):
         self.server.failures["/v1/inspect"] = [(400, {"x-request-id": "req-7"})]
         with self.assertRaises(MonidError) as ctx:
@@ -145,11 +167,14 @@ class CostTest(unittest.TestCase):
         self.assertAlmostEqual(run_cost_usd({"status": "COMPLETED", "price": self.PER_CALL}), 0.003)
         self.assertAlmostEqual(run_cost_usd({"status": "COMPLETED", "price": self.PER_RESULT, "billedUnits": 5}), 0.007)
         self.assertAlmostEqual(estimate_price(self.PER_RESULT), 0.003)  # one result when units are unknown
+        self.assertAlmostEqual(estimate_price(self.PER_RESULT, 0), 0.003)
+        self.assertAlmostEqual(estimate_price(self.PER_RESULT, 0.5), 0.0025)  # metered units can be fractional
         self.assertEqual(estimate_price(None), 0.0)
 
     def test_failed_and_empty_runs_cost_nothing(self):
         for run in ({"status": "FAILED", "price": self.PER_CALL}, {"status": "STOPPED", "price": self.PER_CALL},
-                    {"status": "COMPLETED", "price": self.PER_CALL, "providerResponse": {"httpStatus": 404}}):
+                    {"status": "COMPLETED", "price": self.PER_CALL, "providerResponse": {"httpStatus": 404}},
+                    {"status": "COMPLETED", "price": self.PER_CALL, "providerResponse": {"httpStatus": 400}}):
             self.assertEqual(run_cost_usd(run), 0.0)
 
     def test_money(self):
@@ -164,8 +189,8 @@ class ToolboxTest(unittest.TestCase):
         self.server = FakeMonid().__enter__()
         self.tmp = tempfile.TemporaryDirectory()
         self.settings = Settings(monid_api_key=GOOD_KEY, monid_api_base=self.server.url,
-                                 max_cost_per_run=0.10, session_budget=0.20, output_dir=Path(self.tmp.name),
-                                 max_result_chars=3000)
+                                 max_cost_per_run=0.10, session_budget=0.20,
+                                 output_dir=Path(self.tmp.name) / "not" / "there" / "yet", max_result_chars=3000)
         client = MonidClient(GOOD_KEY, self.server.url)
         client.poll_interval = 0.01
         self.events = []
@@ -210,6 +235,7 @@ class ToolboxTest(unittest.TestCase):
         first, _ = self.call("monid_run", {"provider": "apify", "endpoint": "/async"})
         again, _ = self.call("monid_get_run", {"run_id": first["runId"]})
         self.assertEqual(again["status"], "COMPLETED")
+        self.assertEqual(again["costUsd"], 0.004)
         self.assertAlmostEqual(self.tb.spent, 0.004)
         self.assertEqual(len(self.tb.ledger.entries()), 1)
 
@@ -263,7 +289,12 @@ class ToolboxTest(unittest.TestCase):
         self.assertLess(len(wrapped["output"]["items"]), 100)
         self.assertEqual(wrapped["outputItemsTotal"], 100)
         self.assertLessEqual(len(json.dumps(wrapped["output"])), 3000)
+        self.assertTrue(wrapped["outputTruncated"])
+        items = wrapped["output"]["items"]
+        bigger = {**wrapped["output"], "items": items + [{"i": len(items), "text": "y" * 200}]}
+        self.assertGreater(len(json.dumps(bigger)), 3000)  # as many items as fit
         huge, _ = self.call("monid_run", {"provider": "x", "endpoint": "/one-huge"}, "c2")
+        self.assertTrue(huge["outputTruncated"])
         self.assertTrue(huge["output"].endswith(" ...[truncated]"))
         self.assertEqual(len(huge["output"]), 3000 + len(" ...[truncated]"))
         self.assertNotIn("outputItemsTotal", huge)
@@ -288,11 +319,66 @@ class ToolboxTest(unittest.TestCase):
         self.assertTrue(err)
         self.assertIn("Bad arguments for monid_run", result["error"])
 
+    def test_unknown_tool(self):
+        result, err = self.call("monid_delete_everything", {})
+        self.assertTrue(err)
+        self.assertEqual(result, {"error": "Unknown tool 'monid_delete_everything'."})
+
+    def test_inspect_shows_schema_price_notes_and_how_to_call(self):
+        plain, _ = self.call("monid_inspect", {"provider": "pdl", "endpoint": "/company/enrich"})
+        self.assertEqual(plain["input"], {"queryParams": {"type": "object", "properties": {"website": {"type": "string"}}}})
+        self.assertEqual(plain["howToCall"], 'Call monid_run with input={"queryParams": {...}}')
+        self.assertEqual(plain["notes"], ["be nice"])
+        self.assertNotIn("priceNotes", plain)
+        noted, _ = self.call("monid_inspect", {"provider": "pdl", "endpoint": "/noted"})
+        self.assertEqual(noted["priceNotes"], ["min 10 results"])
+
+    def test_inspect_cuts_huge_schemas(self):
+        huge, _ = self.call("monid_inspect", {"provider": "x", "endpoint": "/huge-schema"})
+        self.assertTrue(huge["input"].endswith("... [schema truncated]"))
+        self.assertEqual(len(huge["input"]), 10000 + len("... [schema truncated]"))
+        exact, _ = self.call("monid_inspect", {"provider": "x", "endpoint": "/exact-schema"})
+        self.assertEqual(exact["input"], {"x": "a" * 9991})
+
+    def test_zero_cap_means_free_runs_only(self):
+        self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich", "max_cost_usd": 0})
+        self.assertEqual(self.server.runs()[-1]["body"]["maxCost"], 0)
+
+    def test_successful_runs_have_no_note_and_small_outputs_stay_whole(self):
+        result, _ = self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich"})
+        for key in ("note", "outputTruncated", "outputItemsTotal"):
+            self.assertNotIn(key, result)
+        exact, _ = self.call("monid_run", {"provider": "x", "endpoint": "/exact-3000"}, "c2")  # JSON of exactly 3000
+        self.assertEqual(exact["output"], "x" * 2998)
+        self.assertNotIn("outputTruncated", exact)
+
+    def test_provider_400_is_a_miss(self):
+        result, _ = self.call("monid_run", {"provider": "pdl", "endpoint": "/provider-400"})
+        self.assertEqual(result["note"], tools.NO_DATA_NOTE)
+        self.assertEqual(result["costUsd"], 0)
+
+    def test_non_english_text_stays_readable_and_counts_as_characters(self):
+        text, _ = self.tb.execute("monid_run", {"provider": "x", "endpoint": "/unicode"}, "c1")
+        self.assertIn("Café 東京", text)
+        saved = json.loads(text)["fullOutputSavedTo"]
+        self.assertIn("Café 東京", Path(saved).read_text(encoding="utf-8"))
+        cjk, _ = self.call("monid_run", {"provider": "x", "endpoint": "/cjk"}, "c2")  # ~2200 characters
+        self.assertEqual(len(cjk["output"]), 20)
+        self.assertNotIn("outputTruncated", cjk)
+
+    def test_long_descriptions_are_clipped_to_300(self):
+        result, _ = self.call("monid_discover", {"query": "long descriptions"})
+        short, long = (r["description"] for r in result["results"])
+        self.assertEqual(short, "d" * 300)
+        self.assertEqual(long, "e" * 299 + "…")
+
     def test_tool_specs_simple_mode_uses_string_input(self):
         run_spec = next(t for t in tool_specs(simple_schemas=True) if t["name"] == "monid_run")
         self.assertEqual(run_spec["parameters"]["properties"]["input"]["type"], "string")
         run_spec = next(t for t in tool_specs() if t["name"] == "monid_run")
         self.assertEqual(run_spec["parameters"]["properties"]["input"]["type"], "object")
+        for part in ("body", "queryParams", "pathParams"):
+            self.assertTrue(run_spec["parameters"]["properties"]["input"]["properties"][part]["additionalProperties"])
 
 
 if __name__ == "__main__":
