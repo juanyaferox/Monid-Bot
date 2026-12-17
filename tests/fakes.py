@@ -84,6 +84,7 @@ class FakeMonid(_Server):
         self.async_polls: dict[str, int] = {}
         self.run_counter = 0
         self.failures: dict[str, list[tuple[int, dict]]] = {}  # path -> (status, headers) to answer first
+        self.stuck: set[str] = set()  # async runs that never finish
         super().__init__(self._handle)
 
     def runs(self) -> list[dict]:
@@ -158,7 +159,9 @@ class FakeMonid(_Server):
             if ep == "/provider-error":
                 return h.send_json(500, {**base, "status": "COMPLETED", "output": None,
                                          "providerResponse": {"httpStatus": 500, "error": {"message": "upstream down"}}})
-            if ep == "/async":
+            if ep == "/stuck":
+                self.stuck.add(run_id)
+            if ep in ("/async", "/stuck"):
                 self.async_polls[run_id] = 0
                 return h.send_json(202, {**base, "status": "READY"})
             return h.send_json(404, {"code": 404, "message": f"Unknown endpoint {ep}"})
@@ -168,7 +171,7 @@ class FakeMonid(_Server):
                 return h.send_json(404, {"code": 404, "message": "Run not found"})
             self.async_polls[run_id] += 1
             base = {"runId": run_id, "provider": "apify", "endpoint": "/async", "price": PRICE}
-            if self.async_polls[run_id] < 2:
+            if self.async_polls[run_id] < 2 or run_id in self.stuck:
                 return h.send_json(200, {**base, "status": "RUNNING", "stoppable": True})
             return h.send_json(200, {**base, "status": "COMPLETED", "output": [{"title": "post 1"}, {"title": "post 2"}],
                                      "providerResponse": {"httpStatus": 200},

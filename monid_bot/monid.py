@@ -165,19 +165,24 @@ class MonidClient:
         initial_interval: float | None = None,
         max_interval: float = 10.0,
     ) -> dict:
-        """Poll GET /v1/runs/:id until the run reaches a terminal status or `timeout` passes."""
-        start = time.monotonic()
+        """Poll GET /v1/runs/:id until the run finishes, or until `timeout` seconds have been spent waiting.
+
+        Waits grow 1.5x from `initial_interval` (default self.poll_interval) up to `max_interval`.
+        on_poll(run, seconds_waited) is called for every unfinished poll.
+        """
         interval = initial_interval if initial_interval is not None else self.poll_interval
+        waited = 0.0
         while True:
             run = self.get_run(run_id)
-            elapsed = time.monotonic() - start
             if run.get("status") in TERMINAL_STATUSES:
                 return run
             if on_poll:
-                on_poll(run, elapsed)
-            if elapsed >= timeout:
+                on_poll(run, waited)
+            if waited >= timeout:
                 return run
-            time.sleep(min(interval, max(0.0, timeout - elapsed)) or 0.01)
+            delay = min(interval, timeout - waited)
+            self.sleep(delay)
+            waited += delay
             interval = min(interval * 1.5, max_interval)
 
 

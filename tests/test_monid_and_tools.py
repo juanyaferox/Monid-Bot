@@ -59,6 +59,19 @@ class MonidClientTest(unittest.TestCase):
         self.assertEqual(polls, ["RUNNING"])
         self.assertAlmostEqual(run_cost_usd(done), 0.004)
 
+    def test_waiting_backs_off_and_stops_at_the_timeout(self):
+        run = self.client.run("apify", "/stuck", {})
+        slept, polls = [], []
+        self.client.sleep = slept.append
+        last = self.client.wait_for_run(run["runId"], timeout=5, initial_interval=2,
+                                        on_poll=lambda r, waited: polls.append(waited))
+        self.assertEqual(last["status"], "RUNNING")
+        self.assertEqual(slept, [2, 3])      # 2 s, then 1.5x, cut to what is left of the 5 s
+        self.assertEqual(polls, [0, 2, 5])
+        slept.clear()
+        self.client.wait_for_run(run["runId"], timeout=30, initial_interval=4, max_interval=6)
+        self.assertEqual(slept, [4, 6, 6, 6, 6, 2])
+
     def test_describe_price(self):
         self.assertEqual(describe_price({"type": "PER_CALL", "amount": {"value": 0.003, "currency": "USD"}}),
                          "0.003 USD per call")
