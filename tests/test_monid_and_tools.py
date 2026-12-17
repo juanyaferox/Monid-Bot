@@ -255,6 +255,13 @@ class ToolboxTest(unittest.TestCase):
         self.assertEqual(len(huge["output"]), 3000 + len(" ...[truncated]"))
         self.assertNotIn("outputItemsTotal", huge)
 
+    def test_trimmed_output_fits_the_limit_and_keeps_all_that_fit(self):
+        result, _ = self.call("monid_run", {"provider": "x", "endpoint": "/many-small"})
+        kept = result["output"]
+        self.assertLessEqual(len(json.dumps(kept, ensure_ascii=False)), 3000)
+        self.assertGreater(len(json.dumps(kept + [{"i": len(kept)}], ensure_ascii=False)), 3000)
+        self.assertEqual(kept[:3], [{"i": 0}, {"i": 1}, {"i": 2}])
+
     def test_input_shapes(self):
         run = lambda inp, cid: self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich", "input": inp}, cid)
         result, _ = run({"queryParams": {"a": 1}, "website": "x.com"}, "c1")  # mixed, schema not inspected yet

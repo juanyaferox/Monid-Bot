@@ -371,7 +371,7 @@ def _render_output(output: Any, limit: int) -> tuple[Any, bool, int | None]:
 def _trim_items(output: Any, text: str, limit: int) -> tuple[Any, bool, int] | None:
     """Keep whole items of a list output, or of the one list inside a dict output."""
     if isinstance(output, list):
-        kept = _fit(output, limit - 2)
+        kept = _fit(output, limit)
         return (kept, True, len(output)) if kept else None
     key = _sole_list_key(output)
     if key is None:
@@ -388,9 +388,10 @@ def _sole_list_key(output: Any) -> str | None:
 
 
 def _fit(items: list, budget: int) -> list:
-    kept, used = [], 0
+    """The longest prefix of items whose JSON list fits in budget characters."""
+    kept, used = [], 2  # the brackets
     for item in items:
-        size = len(_json(item)) + 1
+        size = len(_json(item)) + (2 if kept else 0)  # ", " between items
         if used + size > budget:
             break
         kept.append(item)

@@ -149,6 +149,9 @@ class FakeMonid(_Server):
                 items = [{"i": i, "text": "y" * 200} for i in range(100)]
                 return h.send_json(200, {**base, "status": "COMPLETED", "output": {"total": 100, "items": items},
                                          "providerResponse": {"httpStatus": 200}, "cost": {"value": 0.01}})
+            if ep == "/many-small":
+                return h.send_json(200, {**base, "status": "COMPLETED", "output": [{"i": i} for i in range(1000)],
+                                         "providerResponse": {"httpStatus": 200}, "cost": {"value": 0.01}})
             if ep == "/one-huge":
                 return h.send_json(200, {**base, "status": "COMPLETED", "output": [{"blob": "z" * 50000}],
                                          "providerResponse": {"httpStatus": 200}, "cost": {"value": 0.01}})
