@@ -74,14 +74,14 @@ def tool_specs(simple_schemas: bool = False) -> list[dict]:
         {
             "name": "monid_discover",
             "description": (
-                "Search Monid's catalog of paid data and AI endpoints in natural language "
-                "(e.g. 'amazon product prices', 'linkedin company profile', 'google maps reviews'). "
-                "Returns matching endpoints with provider, endpoint path, description, price and tags. Free."
+                "Search Monid's LinkedIn endpoints in natural language "
+                "(e.g. 'profile search', 'company employees', 'job listings'). Returns LinkedIn endpoints only, "
+                "with provider, endpoint path, description, price and tags. Free."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "A few words describing the data or action needed."},
+                    "query": {"type": "string", "description": "A few words describing the LinkedIn data needed."},
                     "limit": {"type": "integer", "description": "Max results, 1-40 (default 8)."},
                 },
                 "required": ["query"],
@@ -90,14 +90,14 @@ def tool_specs(simple_schemas: bool = False) -> list[dict]:
         {
             "name": "monid_inspect",
             "description": (
-                "Get one endpoint's input schema (body / queryParams / pathParams), exact price and "
+                "Get one LinkedIn endpoint's input schema (body / queryParams / pathParams), exact price and "
                 "operator notes. Call before monid_run so the input matches. Free."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "provider": {"type": "string", "description": "Provider slug from monid_discover, e.g. 'apify'."},
-                    "endpoint": {"type": "string", "description": "Endpoint path from monid_discover, e.g. '/apidojo/tweet-scraper'."},
+                    "endpoint": {"type": "string", "description": "Endpoint path from monid_discover, e.g. '/harvestapi/linkedin-profile-search'."},
                 },
                 "required": ["provider", "endpoint"],
             },
@@ -105,7 +105,7 @@ def tool_specs(simple_schemas: bool = False) -> list[dict]:
         {
             "name": "monid_run",
             "description": (
-                "Run an endpoint and return its structured result. COSTS MONEY from the user's Monid wallet: "
+                "Run a LinkedIn endpoint and return its structured result. COSTS MONEY from the user's Monid wallet: "
                 "keep result counts small unless asked otherwise, and don't rerun a call you already have results for. "
                 "Waits for async runs to finish."
             ),

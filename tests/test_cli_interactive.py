@@ -77,6 +77,7 @@ class ChatTest(Session):
         )
         self.assertEqual(code, 0, err)
         self.assertIn("Monid Bot", out)
+        self.assertIn("Ask anything about LinkedIn", out)
         self.assertIn("/model [spec]", out)                                  # /help
         self.assertEqual(out.count("bot › You have $4.20."), 2)               # two questions answered
         self.assertIn("total this session: $0.00", out)                       # /spent

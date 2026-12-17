@@ -26,25 +26,24 @@ from .tools import READ_ONLY, MonidToolbox, tool_specs
 
 SUPPORTED_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
-INSTRUCTIONS = """Monid gives you thousands of paid data and AI endpoints behind one wallet: web search and \
-scraping, social media (including Douyin, Xiaohongshu, Weibo, Bilibili and other Chinese platforms), people and \
-company enrichment, email and phone verification, maps and local reviews, e-commerce prices, real estate, jobs, SEO, \
-financial and on-chain data, news, weather, and image, video, speech and music generation.
+INSTRUCTIONS = """This Monid server only works with LinkedIn: people's profiles and profile search, companies and \
+their employees, posts and comments, and job listings. Discover returns LinkedIn endpoints only, and inspect and run \
+refuse any other endpoint.
 
 How to use it:
-1. Discover: call monid_discover with a few words describing the data you need, such as "amazon product prices" or \
-"linkedin company profile". Results show each endpoint's price and tags.
+1. Discover: call monid_discover with a few words describing the LinkedIn data you need, such as "profile search" or \
+"company posts". Results show each endpoint's price and tags.
 2. Inspect: call monid_inspect on the best candidate to read its input schema, price and notes before running it.
 3. Run: call monid_run with input split by location, {"body": {...}, "queryParams": {...}, "pathParams": {...}}, \
 following the schema from inspect. Each run is charged to the user's Monid wallet, so request small result counts \
 (for example 5-20 items) unless the user asks for more, and never repeat a run whose results you already have.
 4. Check the result: an empty result or a provider 404 from one endpoint doesn't mean the data doesn't exist. Try \
-another endpoint that fits before reporting a value as missing.
+another LinkedIn endpoint that fits before reporting a value as missing.
 
 When several endpoints fit equally well, prefer ones tagged verified or no-markup, then the cheaper one. If a run is \
-blocked or over the cost limit, tell the user what happened. Base answers on the data you retrieved, say which \
-endpoint (provider and path) it came from, and mention what the paid runs cost in total. If the user already has their \
-own tool or API key for a service, use that; Monid fills the gaps."""
+blocked or over the cost limit, tell the user what happened. If the user asks for anything that isn't LinkedIn \
+data, tell them this bot only works with LinkedIn. Base answers on the data you retrieved, say which endpoint \
+(provider and path) it came from, and mention what the paid runs cost in total."""
 
 
 class Server:

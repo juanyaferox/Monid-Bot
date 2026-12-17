@@ -178,7 +178,7 @@ def cmd_chat(settings: Settings, args) -> int:
     _enable_line_editing()
     print(bold("Monid Bot") + dim(f"  ·  {backend.label}  ·  run cap {_usd(settings.max_cost_per_run)}"
                                  f"  ·  session budget {_usd(settings.session_budget)}"))
-    print(dim("Ask for any data: prices, reviews, social posts, company info, search... /help for commands.\n"))
+    print(dim("Ask anything about LinkedIn: people, companies, posts, jobs... /help for commands.\n"))
     while backend is not None:
         line = _prompt()
         if line is None:
@@ -485,7 +485,7 @@ def _parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="monid-bot", parents=[common],
-        description="Ask for live data from Monid, answered by your Claude or Gemini subscription.",
+        description="Ask for live LinkedIn data from Monid, answered by your Claude or Gemini subscription.",
     )
     parser.add_argument("--version", action="version", version=f"monid-bot {__version__}")
     sub = parser.add_subparsers(dest="command")

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "monid-bot"
 version = "0.1.0"
-description = "Live data from Monid, answered by your Claude or Gemini subscription"
+description = "Live LinkedIn data from Monid, answered by your Claude or Gemini subscription"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"

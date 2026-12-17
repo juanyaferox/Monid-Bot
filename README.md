@@ -1,15 +1,22 @@
 # Monid Bot
 
-Ask for live data in plain language and get answers from your **Claude** or **Gemini subscription**: no paid model API keys. The data comes from [Monid](https://monid.ai), which puts thousands of pay-per-call endpoints behind one key: web search and scraping, social media (including the Chinese platforms), people and company enrichment, email and phone verification, maps and reviews, e-commerce prices, real estate, financial and on-chain data, news, and image, video, speech and music generation.
+Ask about LinkedIn in plain language and get answers from your **Claude** or **Gemini subscription**: no paid model API keys. The data comes from [Monid](https://monid.ai)'s pay-per-call LinkedIn endpoints. **This bot only works with LinkedIn** (see [LinkedIn only](#linkedin-only)).
 
 ```
-$ monid-bot ask "Which Monid endpoints can get Google Maps reviews for a business?"
-  → discover 'google maps reviews'
-    ← 3 endpoints
-- everyinfra /google_maps_reviews/reviews: reviews of one place, 0.001389 USD per result
-- crawl4ai /google/maps-reviews: reviews of a place, 0.00014 USD per call
+$ monid-bot ask "Which endpoints can search LinkedIn profiles by job title?"
+  → discover 'linkedin profile search job title'
+    ← 8 endpoints
+- apify /harvestapi/linkedin-profile-search: keyword search with title, company, school and location filters, 0.03 USD tiered
+- everyinfra /linkedin/profile_search: by current job title and location, 0.000556 USD per result
 ...
 ```
+
+What you can ask for:
+
+- **People:** a profile by URL or name, or a search by keyword, title, company, school or location.
+- **Companies:** a company page and its employees.
+- **Posts:** a person's or a company's recent posts with engagement, or a search by text.
+- **Jobs:** job search by title, location and workplace type, and a job's full details.
 
 ## Just open the folder and ask
 
@@ -18,7 +25,7 @@ The simplest way to use it: open this folder in **Claude Code** or **Antigravity
 ```bash
 cd ~/dev/projects/monid-bot
 claude        # or: agy    (or open the folder in T3 Code / the Antigravity app)
-> Compare the 5 best-rated 27-inch 4K monitors on Amazon under $400 and save a CSV
+> Find 10 product designers in Barcelona and save them to a CSV
 ```
 
 The agent uses Monid on its own and saves files to `results/`. What makes that work:
@@ -48,6 +55,15 @@ Models for `gemini:` are whatever `agy models` lists, for example `gemini-4-neon
 - **Antigravity** runs with per-session permissions: Monid allowed; shell commands, file writes and web browsing denied; and no reading of credential folders (`~/.ssh`, `~/.config`, OAuth tokens, ...).
 - **No API billing:** API-key variables (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, ...) are removed from the app's environment, so it always uses your signed-in subscription.
 
+## LinkedIn only
+
+The Monid server enforces it (`monid_bot/tools.py`), so it holds in the bot's chat, in the open folder and in your other sessions:
+
+- An endpoint counts as LinkedIn when its provider or its path says `linkedin`, in any case: `apify /harvestapi/linkedin-profile-search`, `litescrape /linkedin/jobs`, `anyapi /linkedin.profile`.
+- `monid_discover` adds "linkedin" to a search that doesn't mention it and returns LinkedIn endpoints only.
+- `monid_inspect` and `monid_run` refuse any other endpoint before Monid is called, so nothing else can be charged.
+- The model is told to answer anything else with "this bot only works with LinkedIn".
+
 ## Setup
 
 ```bash
@@ -63,9 +79,9 @@ python3 -m venv .venv && .venv/bin/pip install -e .   # stdlib only, nothing els
 ```bash
 monid-bot                                    # chat with your default app
 monid-bot --llm gemini                       # chat with Gemini (Antigravity)
-monid-bot ask "Top 5 Amazon results for a 27-inch 4K monitor, with price and rating"
-monid-bot --llm claude:opus ask "Enrich the company stripe.com: size, funding, HQ"
-echo "Latest 10 posts on r/LocalLLaMA about Qwen" | monid-bot ask -
+monid-bot ask "Remote backend jobs in Spain posted this week, with salary when shown"
+monid-bot --llm claude:opus ask "Stripe's LinkedIn page: size, HQ, industry, and its last 5 posts"
+echo "Find 10 product designers in Barcelona" | monid-bot ask -
 monid-bot spent                              # every paid run, with its cost
 monid-bot balance                            # Monid wallet
 ```
@@ -89,7 +105,7 @@ These limits also apply when you use Monid from your own `agy` or Claude Code se
 monid_bot/
   backends.py     runs claude -p / agy -p headless, locked down, and parses their stream-json
   mcp_server.py   Monid as a stdio MCP server (stdlib only)
-  tools.py        the 5 Monid tools + cost guards + ledger
+  tools.py        the 5 Monid tools, LinkedIn only + cost guards + ledger
   monid.py        Monid REST client (retries, async run polling, cost parsing)
   cli.py          chat / ask / setup / install / doctor / balance / spent
   config.py       ~/.config/monid-bot/config.env

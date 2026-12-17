@@ -26,6 +26,7 @@ class ProjectFilesTest(unittest.TestCase):
         agents = (ROOT / "AGENTS.md").read_text()
         for must in ("monid_discover", "monid_inspect", "monid_run", "results/"):
             self.assertIn(must, agents)
+        self.assertIn("only works with LinkedIn", agents)
         self.assertIn("results/", (ROOT / ".gitignore").read_text().split())
 
 

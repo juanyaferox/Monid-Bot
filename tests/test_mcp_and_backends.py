@@ -73,6 +73,7 @@ class McpServerTest(Env):
         self.assertEqual(init["protocolVersion"], "2025-06-18")
         self.assertEqual(init["capabilities"], {"tools": {"listChanged": False}})
         self.assertEqual(init["instructions"], INSTRUCTIONS)
+        self.assertIn("only works with LinkedIn", INSTRUCTIONS)
         tools = {t["name"]: t for t in by_id[2]["result"]["tools"]}
         self.assertEqual(set(tools), {"monid_discover", "monid_inspect", "monid_run", "monid_get_run", "monid_balance"})
         self.assertEqual(tools["monid_discover"]["annotations"], {"readOnlyHint": True, "openWorldHint": True,
@@ -159,6 +160,7 @@ class BackendTest(Env):
         self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
         self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
         self.assertIn("--strict-mcp-config", argv)
+        self.assertIn("only works with LinkedIn", argv[argv.index("--append-system-prompt") + 1])
         self.assertNotIn("--resume", argv)
         self.assertEqual(second["argv"][second["argv"].index("--resume") + 1], "claude-session-1")
         # API keys and the nested-session marker never reach the app; the budget session does.
@@ -200,6 +202,7 @@ class BackendTest(Env):
             self.assertIn(rule, settings["permissions"]["deny"])
         self.assertTrue(any(r.endswith("/.ssh)") for r in settings["permissions"]["deny"]))
         self.assertIn("monid_discover", argv[argv.index("-p") + 1])        # first turn is briefed
+        self.assertIn("only works with LinkedIn", argv[argv.index("-p") + 1])
         self.assertNotIn("monid_discover", second["argv"][second["argv"].index("-p") + 1])
         self.assertEqual(second["argv"][second["argv"].index("--conversation") + 1], "agy-conv-1")
         self.assertIsNone(first["env"]["GEMINI_API_KEY"])
