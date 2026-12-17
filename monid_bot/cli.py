@@ -17,7 +17,7 @@ from .backends import (
 )
 from .config import DEFAULT_ENV_FILE, Settings, load_config, write_dotenv
 from .monid import MonidClient, MonidError, money
-from .tools import Ledger, clip
+from .tools import Ledger, clip, entry_cost
 
 # -- terminal styling ------------------------------------------------------------------
 
@@ -151,7 +151,7 @@ def _print_spent(settings: Settings, session: str | None) -> None:
     for e in entries[-50:]:
         print(f"  {e.get('ts', ''):<19}  {e.get('status', ''):<10} {_usd(e.get('costUsd')):>8}  "
               f"{e.get('provider')} {e.get('endpoint')}")
-    total = sum(float(e.get("costUsd") or 0) for e in entries)
+    total = sum(entry_cost(e) for e in entries)
     scope = "this session" if session else f"all time ({len(entries)} runs)"
     print(f"  total {scope}: {_usd(total)}")
 

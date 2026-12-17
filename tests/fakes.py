@@ -165,6 +165,8 @@ class FakeMonid(_Server):
             if ep == "/conflict":
                 return h.send_json(409, {"code": 409, "message": "Run conflict", "status": "CONFLICT"})
             simple = {"/unicode": {"name": "Café 東京"}, "/exact-3000": "x" * 2998,
+                      "/exact-fit": ["a" * 26 for _ in range(101)],  # 100 items are exactly 3000 characters
+                      "/wrapped-small": {"total": 1000, "items": [{"i": i} for i in range(1000)]},
                       "/cjk": [{"t": "中" * 100} for _ in range(20)]}
             if ep in simple:
                 return h.send_json(200, {**base, "status": "COMPLETED", "output": simple[ep],

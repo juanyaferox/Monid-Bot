@@ -306,6 +306,21 @@ class ToolboxTest(unittest.TestCase):
         self.assertGreater(len(json.dumps(kept + [{"i": len(kept)}], ensure_ascii=False)), 3000)
         self.assertEqual(kept[:3], [{"i": 0}, {"i": 1}, {"i": 2}])
 
+    def test_exact_fits_keep_every_item_that_fits(self):
+        exact, _ = self.call("monid_run", {"provider": "x", "endpoint": "/exact-fit"})
+        self.assertEqual((len(exact["output"]), exact["outputItemsTotal"]), (100, 101))
+        self.assertEqual(len(json.dumps(exact["output"])), 3000)
+        wrapped, _ = self.call("monid_run", {"provider": "x", "endpoint": "/wrapped-small"}, "c2")
+        items = wrapped["output"]["items"]
+        self.assertLessEqual(len(json.dumps(wrapped["output"])), 3000)
+        self.assertGreater(len(json.dumps({**wrapped["output"], "items": items + [{"i": len(items)}]})), 3000)
+
+    def test_every_run_output_is_saved(self):
+        first, _ = self.call("monid_run", {"provider": "x", "endpoint": "/unicode"})
+        second, _ = self.call("monid_run", {"provider": "x", "endpoint": "/cjk"}, "c2")
+        self.assertTrue(Path(first["fullOutputSavedTo"]).is_file())
+        self.assertTrue(Path(second["fullOutputSavedTo"]).is_file())
+
     def test_input_shapes(self):
         run = lambda inp, cid: self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich", "input": inp}, cid)
         result, _ = run({"queryParams": {"a": 1}, "website": "x.com"}, "c1")  # mixed, schema not inspected yet

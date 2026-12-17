@@ -114,6 +114,11 @@ def tool_specs(simple_schemas: bool = False) -> list[dict]:
     ]
 
 
+def entry_cost(entry: dict) -> float:
+    """What a ledger entry cost in USD; an entry without a cost counts as nothing."""
+    return float(entry.get("costUsd") or 0)
+
+
 class Ledger:
     """Append-only JSONL log of finished runs: what each one cost, per bot session."""
 
@@ -132,7 +137,7 @@ class Ledger:
         return out
 
     def spent(self, session: str) -> float:
-        return sum(float(e.get("costUsd") or 0) for e in self.entries() if e.get("session") == session)
+        return sum(entry_cost(e) for e in self.entries() if e.get("session") == session)
 
     def find(self, run_id: str) -> dict | None:
         return next((e for e in self.entries() if e.get("runId") == run_id), None)
@@ -246,7 +251,7 @@ class MonidToolbox:
         run = self.client.get_run(str(args["run_id"]))
         known = self.ledger.find(run.get("runId", ""))
         if known:  # already counted; just show the result again
-            return self._summarize(run, float(known.get("costUsd") or 0), self._save(run))
+            return self._summarize(run, entry_cost(known), self._save(run))
         return self._finish(run)
 
     def _balance(self, _args: dict, _call_id: str) -> dict:
