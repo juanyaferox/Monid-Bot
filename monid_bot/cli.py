@@ -17,7 +17,7 @@ from .backends import (
 )
 from .config import DEFAULT_ENV_FILE, Settings, load_config, write_dotenv
 from .monid import MonidClient, MonidError, money
-from .tools import Ledger
+from .tools import Ledger, clip
 
 # -- terminal styling ------------------------------------------------------------------
 
@@ -36,10 +36,6 @@ def red(t: str) -> str: return _c("31", t)
 def cyan(t: str) -> str: return _c("36", t)
 
 
-def _clip(text: str, n: int) -> str:
-    return text if len(text) <= n else text[: n - 1] + "…"
-
-
 def _usd(value: float | None) -> str:
     """$1.50, $0.10, $0.003: at least cents, more digits only when they matter."""
     if value is None:
@@ -56,7 +52,7 @@ def _usd(value: float | None) -> str:
 class Printer:
     """Shows what the model is doing with Monid, as short lines on stderr."""
 
-    def __init__(self, quiet: bool = False, verbose: bool = False):
+    def __init__(self, quiet: bool, verbose: bool):
         self.quiet, self.verbose = quiet, verbose
 
     def __call__(self, kind: str, data: dict) -> None:
@@ -74,13 +70,13 @@ class Printer:
         result = _json_object(content)
         if result is None:
             if is_error:
-                print(red(f"    ✗ {_clip(str(content), 300)}"), file=sys.stderr)
+                print(red(f"    ✗ {clip(str(content), 300)}"), file=sys.stderr)
             return
         line = _result_line(result, content, is_error)
         if line:
             print(line, file=sys.stderr)
         if self.verbose:
-            print(dim("    " + _clip(content, 800)), file=sys.stderr)
+            print(dim("    " + clip(content, 800)), file=sys.stderr)
 
 
 def _json_object(text) -> dict | None:
@@ -93,7 +89,7 @@ def _json_object(text) -> dict | None:
 
 def _result_line(result: dict, content: str, is_error: bool) -> str | None:
     if result.get("error") or is_error:
-        return red(f"    ✗ {_clip(str(result.get('error', content)), 300)}")
+        return red(f"    ✗ {clip(str(result.get('error', content)), 300)}")
     for matches, render in _RESULT_LINES:
         if matches(result):
             return render(result)
@@ -128,7 +124,7 @@ def _describe_call(name: str, args: dict) -> str:
         return f"check run {args.get('run_id')}"
     if name == "monid_balance":
         return "balance"
-    return dim(f"{name} {_clip(json.dumps(args, ensure_ascii=False), 120)}")
+    return dim(f"{name} {clip(json.dumps(args, ensure_ascii=False), 120)}")
 
 
 # -- shared helpers ---------------------------------------------------------------------
@@ -178,7 +174,7 @@ HELP = """Commands:
 def cmd_chat(settings: Settings, args) -> int:
     session = _new_session()
     backend: Backend | None = make_backend(settings, session)
-    printer = Printer(verbose=args.verbose)
+    printer = Printer(quiet=False, verbose=args.verbose)
     _enable_line_editing()
     print(bold("Monid Bot") + dim(f"  ·  {backend.label}  ·  run cap {_usd(settings.max_cost_per_run)}"
                                  f"  ·  session budget {_usd(settings.session_budget)}"))
@@ -389,8 +385,8 @@ def _doctor_live(backends: list[Backend]) -> bool:
     for backend in backends:
         print(bold(f"Live check: {backend.name}") + dim("  (one short question, uses a little subscription quota)"))
         try:
-            turn = backend.ask("Call monid_balance and reply with just the balance in USD.", Printer(quiet=True))
-            print((green("  ✓ ") if turn.ok else yellow("  ! ")) + _clip(turn.text.strip(), 200))
+            turn = backend.ask("Call monid_balance and reply with just the balance in USD.", Printer(quiet=True, verbose=False))
+            print((green("  ✓ ") if turn.ok else yellow("  ! ")) + clip(turn.text.strip(), 200))
         except BackendError as e:
             print(red(f"  ✗ {e}"))
             ok = False

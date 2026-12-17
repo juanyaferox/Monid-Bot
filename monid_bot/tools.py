@@ -140,7 +140,7 @@ class Ledger:
     def record(self, entry: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            fh.write(json.dumps(entry) + "\n")
 
 
 EventFn = Callable[[str, dict], None]
@@ -178,14 +178,14 @@ class MonidToolbox:
             "monid_balance": self._balance,
         }.get(name)
         if handler is None:
-            return _dump({"error": f"Unknown tool '{name}'."}), True
+            return _json({"error": f"Unknown tool '{name}'."}), True
         try:
             result = handler(args or {}, call_id)
-            return _dump(result), bool(isinstance(result, dict) and result.get("error"))
+            return _json(result), bool(isinstance(result, dict) and result.get("error"))
         except MonidError as e:
-            return _dump(e.to_dict()), True
+            return _json(e.to_dict()), True
         except (KeyError, TypeError, ValueError) as e:
-            return _dump({"error": f"Bad arguments for {name}: {e}"}), True
+            return _json({"error": f"Bad arguments for {name}: {e}"}), True
 
     # -- tools ---------------------------------------------------------------------
 
@@ -195,7 +195,7 @@ class MonidToolbox:
         results = [{
             "provider": r.get("provider"),
             "endpoint": r.get("endpoint"),
-            "description": _clip(r.get("description", ""), 300),
+            "description": clip(r.get("description", ""), 300),
             "price": describe_price(r.get("price")),
             "tags": r.get("tags", []),
             "score": round(r["score"], 3) if isinstance(r.get("score"), (int, float)) else None,
@@ -206,14 +206,14 @@ class MonidToolbox:
         info = self._inspect_cached(str(args["provider"]), str(args["endpoint"]))
         out = {k: info.get(k) for k in ("provider", "endpoint", "method", "description", "docUrl", "tags") if info.get(k)}
         if info.get("summary"):
-            out["summary"] = _clip(info["summary"], 1500)
+            out["summary"] = clip(info["summary"], 1500)
         out["price"] = describe_price(info.get("price"))
         if isinstance(info.get("price"), dict) and info["price"].get("notes"):
             out["priceNotes"] = info["price"]["notes"]
         if info.get("notes"):
             out["notes"] = info["notes"]
         schema = info.get("input") or {}
-        schema_text = json.dumps(schema, ensure_ascii=False)
+        schema_text = _json(schema)
         out["input"] = schema if len(schema_text) <= 10000 else schema_text[:10000] + "... [schema truncated]"
         parts = [p for p in INPUT_PARTS if p in schema]
         out["howToCall"] = "Call monid_run with input={" + ", ".join(f'"{p}": {{...}}' for p in parts) + "}"
@@ -339,10 +339,10 @@ def _run_header(run: dict) -> dict:
     provider_resp = run.get("providerResponse") or {}
     out = {"runId": run.get("runId"), "status": run.get("status", "UNKNOWN"), "provider": run.get("provider"),
            "endpoint": run.get("endpoint"), "providerHttpStatus": provider_resp.get("httpStatus"),
-           "reason": run.get("reason") or None, "billedUnits": run.get("billedUnits")}
+           "reason": run.get("reason"), "billedUnits": run.get("billedUnits")}
     if provider_resp.get("error"):
-        out["providerError"] = _clip(json.dumps(provider_resp["error"], ensure_ascii=False), 1500)
-    return {k: v for k, v in out.items() if v is not None}
+        out["providerError"] = clip(_json(provider_resp["error"]), 1500)
+    return {k: v for k, v in out.items() if v not in (None, "")}
 
 
 def _run_outcome(run: dict, limit: int, saved_to: str | None) -> dict:
@@ -407,10 +407,7 @@ def _idempotency_key(session_id: str, call_id: str) -> str:
     return re.sub(r"[^\x20-\x7E]", "_", f"monid-bot:{session_id}:{call_id}")[:255]
 
 
-def _clip(text: Any, n: int) -> str:
+def clip(text: Any, n: int) -> str:
+    """text cut to at most n characters, ending in … when cut."""
     s = str(text or "")
     return s if len(s) <= n else s[: n - 1] + "…"
-
-
-def _dump(obj: Any) -> str:
-    return json.dumps(obj, ensure_ascii=False, default=str)

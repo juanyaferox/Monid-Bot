@@ -54,19 +54,12 @@ class MonidClient:
         self.run_timeout = run_timeout
         self.max_retries = max_retries
         self.poll_interval = 2.0  # first wait between polls of an async run; grows to 10s
-        self.sleep = time.sleep   # how retries wait (tests replace it)
+        self.sleep = time.sleep   # how retries and run polling wait (tests replace it)
 
     # -- transport -----------------------------------------------------------------
 
-    def _request(
-        self,
-        method: str,
-        path: str,
-        body: dict | None = None,
-        headers: dict | None = None,
-        timeout: float | None = None,
-        retry: bool = True,
-    ) -> tuple[int, Any, dict]:
+    def _request(self, method: str, path: str, body: dict | None = None, retry: bool = True,
+                 headers: dict | None = None, timeout: float | None = None) -> tuple[int, Any, dict]:
         """One API call, retried on rate limits, server errors and network errors when `retry`."""
         url = self.base_url + path
         data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -287,8 +280,9 @@ def estimate_price(price: Any, units: Any = None) -> float:
 def describe_price(price: Any) -> str:
     if not isinstance(price, dict):
         return "unknown price"
-    amount = money(price.get("amount"))
-    currency = (price.get("amount") or {}).get("currency", "USD") if isinstance(price.get("amount"), dict) else "USD"
+    raw_amount = price.get("amount")
+    amount = money(raw_amount)
+    currency = raw_amount.get("currency", "USD") if isinstance(raw_amount, dict) else "USD"
     kind = str(price.get("type", "")).replace("_", " ").lower()
     flat = money(price.get("flatFee"))
     text = f"{amount:g} {currency} {kind}".strip() if amount is not None else kind or "unknown price"

@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -168,24 +169,22 @@ class Backend:
 
     def _run(self, cmd: list[str], on_message: Callable[[dict], None]) -> tuple[int, str]:
         """Run the app, passing each JSON line it prints to on_message. Returns (exit code, stderr)."""
-        stderr: list[str] = []
-        with subprocess.Popen(cmd, cwd=self.workdir, env=self.env(), stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                              errors="replace") as proc:
-            reader = threading.Thread(target=lambda: stderr.append(proc.stderr.read()), daemon=True)
-            reader.start()
-            timer = threading.Timer(self.settings.turn_timeout, proc.kill)
-            timer.start()
-            try:
-                for msg in _json_lines(proc.stdout):
-                    on_message(msg)
-                proc.wait()
-            finally:
-                timer.cancel()
-                if proc.poll() is None:  # interrupted (Ctrl-C): don't leave the app running
-                    proc.kill()
-                reader.join(timeout=5)
-        return proc.returncode, "".join(stderr)
+        # stderr goes to a file, not a pipe: nothing to drain while stdout streams.
+        with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as stderr:
+            with subprocess.Popen(cmd, cwd=self.workdir, env=self.env(), stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=stderr, encoding="utf-8", errors="replace") as proc:
+                timer = threading.Timer(self.settings.turn_timeout, proc.kill)
+                timer.start()
+                try:
+                    for msg in _json_lines(proc.stdout):
+                        on_message(msg)
+                    proc.wait()
+                finally:
+                    timer.cancel()
+                    if proc.poll() is None:  # interrupted (Ctrl-C): don't leave the app running
+                        proc.kill()
+            stderr.seek(0)
+            return proc.returncode, stderr.read()
 
     def _failure(self, returncode: int, stderr: str) -> str:
         if returncode in (-9, 137):

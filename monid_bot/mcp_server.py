@@ -57,7 +57,7 @@ class Server:
     # -- transport -----------------------------------------------------------------
 
     def send(self, message: dict) -> None:
-        line = json.dumps(message, ensure_ascii=False)
+        line = json.dumps(message)
         with self._lock:
             self.out.write(line + "\n")
             self.out.flush()
@@ -77,7 +77,7 @@ class Server:
             for msg in message if isinstance(message, list) else [message]:
                 if msg.get("method") == "tools/call":
                     # Runs can take minutes; keep answering pings meanwhile.
-                    t = threading.Thread(target=self.handle, args=(msg,), daemon=True)
+                    t = threading.Thread(target=self.handle, args=(msg,))
                     t.start()
                     workers.append(t)
                 else:
