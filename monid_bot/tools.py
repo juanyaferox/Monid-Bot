@@ -29,6 +29,23 @@ _INPUT_DESCRIPTION = (
 READ_ONLY = {"monid_discover", "monid_inspect", "monid_get_run", "monid_balance"}
 
 
+def is_linkedin(provider: str, endpoint: str) -> bool:
+    """The bot works with LinkedIn only: an endpoint counts when its provider or its path names LinkedIn."""
+    return any("linkedin" in part.lower() for part in (provider, endpoint))
+
+
+class OffLimits(Exception):
+    """A tool call that names an endpoint outside LinkedIn."""
+
+
+def _linkedin_endpoint(args: dict) -> tuple[str, str]:
+    provider, endpoint = str(args["provider"]), str(args["endpoint"])
+    if not is_linkedin(provider, endpoint):
+        raise OffLimits(f"This bot only works with LinkedIn, and {provider} {endpoint} is not a LinkedIn endpoint. "
+                        "Use a LinkedIn endpoint from monid_discover, or tell the user this bot only covers LinkedIn.")
+    return provider, endpoint
+
+
 def tool_specs(simple_schemas: bool = False) -> list[dict]:
     """simple_schemas=True passes `input` as a JSON string, for clients that reject free-form objects."""
     if simple_schemas:
@@ -189,6 +206,8 @@ class MonidToolbox:
             return _json(result), bool(isinstance(result, dict) and result.get("error"))
         except MonidError as e:
             return _json(e.to_dict()), True
+        except OffLimits as e:
+            return _json({"error": str(e)}), True
         except (KeyError, TypeError, ValueError) as e:
             return _json({"error": f"Bad arguments for {name}: {e}"}), True
 
@@ -208,7 +227,7 @@ class MonidToolbox:
         return {"query": query, "count": len(results), "results": results}
 
     def _inspect(self, args: dict, _call_id: str) -> dict:
-        info = self._inspect_cached(str(args["provider"]), str(args["endpoint"]))
+        info = self._inspect_cached(*_linkedin_endpoint(args))
         out = {k: info.get(k) for k in ("provider", "endpoint", "method", "description", "docUrl", "tags") if info.get(k)}
         if info.get("summary"):
             out["summary"] = clip(info["summary"], 1500)
@@ -225,7 +244,7 @@ class MonidToolbox:
         return out
 
     def _run(self, args: dict, call_id: str) -> dict:
-        provider, endpoint = str(args["provider"]), str(args["endpoint"])
+        provider, endpoint = _linkedin_endpoint(args)
         run_input = self._normalize_input(provider, endpoint, args.get("input"))
 
         remaining = self.remaining_budget

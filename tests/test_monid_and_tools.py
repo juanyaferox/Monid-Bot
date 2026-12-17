@@ -267,6 +267,21 @@ class ToolboxTest(unittest.TestCase):
         self.assertTrue(err)
         self.assertEqual(result["errorCode"], "MAX_COST_EXCEEDED")
 
+    def test_only_linkedin_endpoints_can_be_inspected_or_run(self):
+        for tool in ("monid_inspect", "monid_run"):
+            result, err = self.call(tool, {"provider": "pdl", "endpoint": "/company/enrich"})
+            self.assertTrue(err)
+            self.assertIn("only works with LinkedIn", result["error"])
+            self.assertIn("pdl /company/enrich", result["error"])
+        self.assertEqual([r for r in self.server.requests if r["path"] != "/v1/discover"], [])  # Monid never asked
+        self.assertEqual(self.events, [])
+
+    def test_linkedin_counts_in_the_provider_or_the_path_in_any_case(self):
+        for provider, endpoint in (("LinkedIn-data", "/profile"), ("apify", "/harvestapi/LinkedIn-profile-search")):
+            result, err = self.call("monid_inspect", {"provider": provider, "endpoint": endpoint})
+            self.assertFalse(err)
+            self.assertEqual((result["provider"], result["endpoint"]), (provider, endpoint))
+
     def test_discover_is_compact(self):
         result, _ = self.call("monid_discover", {"query": "company"})
         self.assertEqual(result["results"][0]["price"], "0.003 USD per call")
