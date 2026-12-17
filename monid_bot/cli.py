@@ -385,7 +385,7 @@ def _doctor_live(backends: list[Backend]) -> bool:
     for backend in backends:
         print(bold(f"Live check: {backend.name}") + dim("  (one short question, uses a little subscription quota)"))
         try:
-            turn = backend.ask("Call monid_balance and reply with just the balance in USD.", Printer(quiet=True, verbose=False))
+            turn = backend.ask("Call monid_balance and reply with just the balance in USD.")
             print((green("  ✓ ") if turn.ok else yellow("  ! ")) + clip(turn.text.strip(), 200))
         except BackendError as e:
             print(red(f"  ✗ {e}"))
