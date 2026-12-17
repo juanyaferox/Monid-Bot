@@ -23,7 +23,7 @@ class MonidClientTest(unittest.TestCase):
 
     def test_discover_and_inspect(self):
         data = self.client.discover("company info", limit=100)
-        self.assertEqual(data["count"], 2)
+        self.assertEqual(data["count"], 3)
         self.assertEqual(self.server.requests[-1]["body"], {"query": "company info", "limit": 40})
         self.client.discover("x", limit=0)
         self.assertEqual(self.server.requests[-1]["body"]["limit"], 1)
@@ -102,7 +102,7 @@ class RetryTest(unittest.TestCase):
         self.server.failures["/v1/discover"] = [(429, {"Retry-After": "0.5"}), (503, {})]
         slept = []
         self.client.sleep = slept.append
-        self.assertEqual(self.client.discover("x")["count"], 2)
+        self.assertEqual(self.client.discover("x")["count"], 3)
         self.assertEqual(len([r for r in self.server.requests if r["path"] == "/v1/discover"]), 3)
         self.assertEqual(slept, [0.5, 2])  # Retry-After when given, else exponential back-off
 
@@ -281,6 +281,19 @@ class ToolboxTest(unittest.TestCase):
             result, err = self.call("monid_inspect", {"provider": provider, "endpoint": endpoint})
             self.assertFalse(err)
             self.assertEqual((result["provider"], result["endpoint"]), (provider, endpoint))
+
+    def test_discover_finds_linkedin_endpoints_only(self):
+        result, err = self.call("monid_discover", {"query": "company", "limit": 1})
+        self.assertFalse(err)
+        self.assertEqual(self.server.requests[-1]["body"]["query"], "linkedin company")
+        self.assertEqual(result["query"], "linkedin company")
+        self.assertEqual([(r["provider"], r["endpoint"]) for r in result["results"]], [("pdl", "/linkedin/company/enrich")])
+        self.assertEqual(result["count"], 1)  # Monid ranked Google Maps first; the bot still finds one LinkedIn match
+
+    def test_discover_keeps_a_query_that_already_names_linkedin(self):
+        result, _ = self.call("monid_discover", {"query": "LinkedIn company"})
+        self.assertEqual(self.server.requests[-1]["body"]["query"], "LinkedIn company")
+        self.assertEqual([r["endpoint"] for r in result["results"]], ["/linkedin/company/enrich", "/linkedin/async"])
 
     def test_discover_is_compact(self):
         result, _ = self.call("monid_discover", {"query": "company"})

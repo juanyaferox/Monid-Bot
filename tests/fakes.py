@@ -104,18 +104,21 @@ class FakeMonid(_Server):
             return h.send_json(200, {"type": "API_KEY", "workspaceId": "org_test"})
         if path == "/v1/wallet/balance":
             return h.send_json(200, {"balance": {"value": 4.2, "currency": "USD"}, "held": {"value": 0, "currency": "USD"}})
-        if path == "/v1/discover" and body.get("query") == "long descriptions":
-            return h.send_json(200, {"query": "long descriptions", "count": 2, "results": [
+        if path == "/v1/discover" and "long descriptions" in body.get("query", ""):
+            return h.send_json(200, {"query": body.get("query"), "count": 2, "results": [
                 {"provider": "a", "endpoint": "/linkedin/300", "description": "d" * 300, "price": PRICE, "tags": []},
                 {"provider": "b", "endpoint": "/linkedin/301", "description": "e" * 301, "price": PRICE, "tags": []}]})
-        if path == "/v1/discover":
-            return h.send_json(200, {"query": body.get("query"), "count": 2, "results": [
+        if path == "/v1/discover":  # the best match is not a LinkedIn endpoint; honors limit like Monid
+            results = [
+                {"provider": "google", "endpoint": "/maps/reviews", "description": "Google Maps reviews",
+                 "score": 0.95, "tags": ["verified"], "price": PRICE},
                 {"provider": "pdl", "endpoint": "/linkedin/company/enrich", "description": "Company firmographics",
                  "score": 0.91, "tags": ["verified", "no-markup"], "price": PRICE},
                 {"provider": "apify", "endpoint": "/linkedin/async", "description": "Scraper (async)",
                  "score": 0.7, "tags": [], "price": {"type": "PER_RESULT", "amount": {"value": 0.001, "currency": "USD"},
                                                      "flatFee": {"value": 0.002, "currency": "USD"}}},
-            ]})
+            ][:body.get("limit", 8)]
+            return h.send_json(200, {"query": body.get("query"), "count": len(results), "results": results})
         if path == "/v1/inspect":
             ep = body.get("endpoint")
             schemas = {

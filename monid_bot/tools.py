@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .config import Settings
-from .monid import TERMINAL_STATUSES, MonidClient, MonidError, describe_price, run_cost_usd
+from .monid import MAX_DISCOVER, TERMINAL_STATUSES, MonidClient, MonidError, describe_price, run_cost_usd
 
 INPUT_PARTS = ("body", "queryParams", "pathParams")
 
@@ -29,9 +29,18 @@ _INPUT_DESCRIPTION = (
 READ_ONLY = {"monid_discover", "monid_inspect", "monid_get_run", "monid_balance"}
 
 
+def _names_linkedin(text: str) -> bool:
+    return "linkedin" in text.lower()
+
+
 def is_linkedin(provider: str, endpoint: str) -> bool:
     """The bot works with LinkedIn only: an endpoint counts when its provider or its path names LinkedIn."""
-    return any("linkedin" in part.lower() for part in (provider, endpoint))
+    return _names_linkedin(provider) or _names_linkedin(endpoint)
+
+
+def _linkedin_query(query: str) -> str:
+    """Monid searches its whole catalog, so a search that doesn't name LinkedIn gets it added."""
+    return query if _names_linkedin(query) else f"linkedin {query}"
 
 
 class OffLimits(Exception):
@@ -214,16 +223,11 @@ class MonidToolbox:
     # -- tools ---------------------------------------------------------------------
 
     def _discover(self, args: dict, _call_id: str) -> dict:
-        query = str(args["query"]).strip()
-        data = self.client.discover(query, limit=int(args.get("limit") or 8))
-        results = [{
-            "provider": r.get("provider"),
-            "endpoint": r.get("endpoint"),
-            "description": clip(r.get("description", ""), 300),
-            "price": describe_price(r.get("price")),
-            "tags": r.get("tags", []),
-            "score": round(r["score"], 3) if isinstance(r.get("score"), (int, float)) else None,
-        } for r in data.get("results", [])]
+        """LinkedIn endpoints only. Monid ranks others among them, so ask for as many as it gives, then keep `limit`."""
+        query = _linkedin_query(str(args["query"]).strip())
+        found = self.client.discover(query, limit=MAX_DISCOVER).get("results", [])
+        linkedin = [r for r in found if is_linkedin(str(r.get("provider")), str(r.get("endpoint")))]
+        results = [_discover_entry(r) for r in linkedin[:int(args.get("limit") or 8)]]
         return {"query": query, "count": len(results), "results": results}
 
     def _inspect(self, args: dict, _call_id: str) -> dict:
@@ -342,6 +346,18 @@ class MonidToolbox:
 
 NO_DATA_NOTE = ("The provider returned no usable data (not charged). That doesn't mean the data "
                 "doesn't exist: consider another endpoint that fits.")
+
+
+def _discover_entry(r: dict) -> dict:
+    """One discover result, compact: what the model needs to choose an endpoint."""
+    return {
+        "provider": r.get("provider"),
+        "endpoint": r.get("endpoint"),
+        "description": clip(r.get("description", ""), 300),
+        "price": describe_price(r.get("price")),
+        "tags": r.get("tags", []),
+        "score": round(r["score"], 3) if isinstance(r.get("score"), (int, float)) else None,
+    }
 
 
 def _parse_input(raw: Any) -> dict:

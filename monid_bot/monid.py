@@ -15,6 +15,7 @@ from typing import Any, Callable
 from . import __version__
 
 TERMINAL_STATUSES = {"COMPLETED", "FAILED", "BLOCKED", "STOPPED", "TIMED_OUT"}
+MAX_DISCOVER = 40  # the most endpoints one discover call returns
 
 
 class MonidError(Exception):
@@ -105,7 +106,7 @@ class MonidClient:
         return self._call("GET", "/v1/wallet/balance")
 
     def discover(self, query: str, limit: int = 8, min_score: float | None = None) -> dict:
-        body: dict[str, Any] = {"query": query, "limit": max(1, min(int(limit), 40))}
+        body: dict[str, Any] = {"query": query, "limit": max(1, min(int(limit), MAX_DISCOVER))}
         if min_score is not None:
             body["minScore"] = min_score
         return self._call("POST", "/v1/discover", body)
