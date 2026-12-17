@@ -271,7 +271,7 @@ class GeminiBackend(Backend):
                        ".gemini/jetski-standalone-oauth-token-unified",
                        ".gemini/jetski-standalone-oauth-token-unified-session"]
         return {"permissions": {
-            "allow": ["mcp(monid/*)"],
+            "allow": [MONID_GRANT],
             # Deny always beats allow. Tool results contain scraped web content, so the
             # session can't run commands, write files, browse, or read credentials.
             "deny": ["command(*)", "write_file(*)", "execute_url(*)", "read_url(*)"]
@@ -360,6 +360,34 @@ def _text_of(content) -> str:
 
 
 # -- registering Monid in the apps (for your own interactive sessions too) --------------
+
+
+MONID_GRANT = "mcp(monid/*)"  # Antigravity permission rule: every tool of the monid server
+
+
+def agy_settings_path() -> Path:
+    """Antigravity CLI keeps its permission rules in this one global file."""
+    return Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+
+
+def gemini_allows_monid() -> bool:
+    try:
+        settings = json.loads(agy_settings_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return MONID_GRANT in settings.get("permissions", {}).get("allow", [])
+
+
+def allow_monid_in_gemini() -> Path:
+    """Let Antigravity call Monid's tools without asking. Keeps every other setting; safe to repeat."""
+    path = agy_settings_path()
+    settings = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    allow = settings.setdefault("permissions", {}).setdefault("allow", [])
+    if MONID_GRANT not in allow:
+        allow.append(MONID_GRANT)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    return path
 
 
 def install_commands(target: str) -> list[list[str]]:

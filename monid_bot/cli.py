@@ -10,10 +10,10 @@ import subprocess
 import sys
 import uuid
 
-from . import __version__
+from . import __version__, mcp_server
 from .backends import (
-    APP_BINARIES, Backend, BackendError, ClaudeBackend, GeminiBackend, app_binary, app_installed, gemini_has_monid,
-    install_commands, make_backend, parse_llm,
+    APP_BINARIES, MONID_GRANT, Backend, BackendError, ClaudeBackend, GeminiBackend, allow_monid_in_gemini, app_binary,
+    app_installed, gemini_allows_monid, gemini_has_monid, install_commands, make_backend, parse_llm,
 )
 from .config import DEFAULT_ENV_FILE, Settings, load_config, write_dotenv
 from .monid import MonidClient, MonidError, money
@@ -324,6 +324,14 @@ def cmd_install(_settings: Settings, args) -> int:
             if subprocess.run(step).returncode != 0:
                 print(red(f"  ✗ Registering Monid in {target} failed."))
                 return 1
+        if target == "gemini":
+            print(dim(f"  allowed {MONID_GRANT} in {allow_monid_in_gemini()}"))
+    return 0
+
+
+def cmd_mcp(_settings: Settings, _args) -> int:
+    """Serve Monid over stdio, for clients that start `monid-bot mcp` (this project's .mcp.json)."""
+    mcp_server.main()
     return 0
 
 
@@ -373,10 +381,12 @@ def _doctor_gemini(settings: Settings) -> Backend:
     if not gemini.available():
         print(yellow(f"  - not installed. {gemini.install_hint}"))
         return gemini
-    registered = gemini_has_monid()
-    print(green("  ✓ agy installed") + ("; Monid registered" if registered else ""))
-    if not registered:
-        print(yellow("  ! Monid isn't registered in Antigravity: run `monid-bot install gemini`"))
+    registered, allowed = bool(gemini_has_monid()), gemini_allows_monid()
+    status = "; Monid registered and pre-approved" if registered and allowed else "; Monid registered" if registered else ""
+    print(green("  ✓ agy installed") + status)
+    if not (registered and allowed):
+        problem = "isn't pre-approved" if registered else "isn't registered"
+        print(yellow(f"  ! Monid {problem} in Antigravity: run `monid-bot install gemini`"))
     return gemini
 
 
@@ -489,12 +499,13 @@ def _parser() -> argparse.ArgumentParser:
     doctor.add_argument("--live", action="store_true", help="also send each app one short question")
     sub.add_parser("balance", parents=[common], help="Monid wallet balance")
     sub.add_parser("spent", parents=[common], help="log of paid Monid runs")
+    sub.add_parser("mcp", parents=[common], help="serve Monid as an MCP server on stdio (used by .mcp.json)")
     return parser
 
 
 _COMMANDS = {"chat": cmd_chat, "ask": cmd_ask, "setup": cmd_setup, "install": cmd_install,
-             "doctor": cmd_doctor, "balance": cmd_balance, "spent": cmd_spent}
-_NEEDS_KEY = {"chat", "ask", "balance"}
+             "doctor": cmd_doctor, "balance": cmd_balance, "spent": cmd_spent, "mcp": cmd_mcp}
+_NEEDS_KEY = {"chat", "ask", "balance", "mcp"}
 _ARG_DEFAULTS = {"env_file": None, "verbose": False, "quiet": False}
 # Flags that also reach the MCP server the apps start, through the environment.
 _FLAG_SETTINGS = {"max_cost": ("max_cost_per_run", "MONID_MAX_COST_PER_RUN"),

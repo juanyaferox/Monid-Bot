@@ -176,6 +176,46 @@ class InstallAndDoctorTest(Session):
             ("claude", ["mcp", "add", "--scope", "user", "monid", "--", *server]),
         ])
 
+    def test_install_gemini_pre_approves_monid_in_agy(self):
+        settings = self.root / ".gemini" / "antigravity-cli" / "settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({"colorScheme": "tokyo night", "permissions": {"allow": ["command(git)"]}}))
+        for _ in range(2):  # running it again changes nothing
+            code, out, err = self.run_cli("install", "gemini")
+            self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(settings.read_text()),
+                         {"colorScheme": "tokyo night", "permissions": {"allow": ["command(git)", "mcp(monid/*)"]}})
+        self.assertIn("mcp(monid/*)", out)
+        _, out, _ = self.run_cli("doctor")
+        self.assertIn("Monid registered and pre-approved", out)
+
+    def test_doctor_explains_missing_pre_approval(self):
+        settings = self.root / ".gemini" / "antigravity-cli" / "settings.json"
+        _, out, _ = self.run_cli("doctor")                       # registered, no settings file
+        self.assertIn("✓ agy installed; Monid registered\n", out)
+        self.assertIn("! Monid isn't pre-approved in Antigravity: run `monid-bot install gemini`", out)
+        settings.parent.mkdir(parents=True)
+        settings.write_text("{ not json")
+        _, out, _ = self.run_cli("doctor")                       # unreadable settings
+        self.assertIn("isn't pre-approved", out)
+        settings.write_text(json.dumps({"permissions": {"allow": ["mcp(monid/*)"]}}))
+        _, out, _ = self.run_cli("doctor", env=self.env(FAKE_AGY_NO_MONID="1"))  # rule, but no server
+        self.assertIn("✓ agy installed\n", out)
+        self.assertIn("! Monid isn't registered in Antigravity", out)
+
+    def test_install_gemini_creates_agy_settings(self):
+        self.run_cli("install", "gemini")
+        settings = self.root / ".gemini" / "antigravity-cli" / "settings.json"
+        self.assertEqual(json.loads(settings.read_text()), {"permissions": {"allow": ["mcp(monid/*)"]}})
+
+    def test_mcp_subcommand_serves_monid_over_stdio(self):
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "monid_balance", "arguments": {}}}
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(call) + "\n")):
+            code, out, err = self.run_cli("mcp")
+        self.assertEqual(code, 0, err)
+        reply = json.loads(out.splitlines()[0])
+        self.assertEqual(json.loads(reply["result"]["content"][0]["text"])["balance"]["value"], 4.2)
+
     def test_doctor_live_asks_each_app(self):
         code, out, err = self.run_cli("doctor", "--live", env=self.env(FAKE_ANSWER="$4.20"))
         self.assertEqual(code, 0, err)
