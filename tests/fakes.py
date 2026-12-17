@@ -106,26 +106,26 @@ class FakeMonid(_Server):
             return h.send_json(200, {"balance": {"value": 4.2, "currency": "USD"}, "held": {"value": 0, "currency": "USD"}})
         if path == "/v1/discover" and body.get("query") == "long descriptions":
             return h.send_json(200, {"query": "long descriptions", "count": 2, "results": [
-                {"provider": "a", "endpoint": "/300", "description": "d" * 300, "price": PRICE, "tags": []},
-                {"provider": "b", "endpoint": "/301", "description": "e" * 301, "price": PRICE, "tags": []}]})
+                {"provider": "a", "endpoint": "/linkedin/300", "description": "d" * 300, "price": PRICE, "tags": []},
+                {"provider": "b", "endpoint": "/linkedin/301", "description": "e" * 301, "price": PRICE, "tags": []}]})
         if path == "/v1/discover":
             return h.send_json(200, {"query": body.get("query"), "count": 2, "results": [
-                {"provider": "pdl", "endpoint": "/company/enrich", "description": "Company firmographics",
+                {"provider": "pdl", "endpoint": "/linkedin/company/enrich", "description": "Company firmographics",
                  "score": 0.91, "tags": ["verified", "no-markup"], "price": PRICE},
-                {"provider": "apify", "endpoint": "/async", "description": "Scraper (async)",
+                {"provider": "apify", "endpoint": "/linkedin/async", "description": "Scraper (async)",
                  "score": 0.7, "tags": [], "price": {"type": "PER_RESULT", "amount": {"value": 0.001, "currency": "USD"},
                                                      "flatFee": {"value": 0.002, "currency": "USD"}}},
             ]})
         if path == "/v1/inspect":
             ep = body.get("endpoint")
             schemas = {
-                "/company/enrich": {"queryParams": {"type": "object", "properties": {"website": {"type": "string"}}}},
-                "/huge-schema": {"body": {"x": "a" * 20000}},
-                "/exact-schema": {"x": "a" * 9991},  # exactly 10000 characters of JSON
+                "/linkedin/company/enrich": {"queryParams": {"type": "object", "properties": {"website": {"type": "string"}}}},
+                "/linkedin/huge-schema": {"body": {"x": "a" * 20000}},
+                "/linkedin/exact-schema": {"x": "a" * 9991},  # exactly 10000 characters of JSON
             }
             schema = schemas.get(ep, {"body": {"type": "object", "properties": {"maxItems": {"type": "number"}}},
                                       "bodyType": "json"})
-            price = {**PRICE, "notes": ["min 10 results"]} if ep == "/noted" else PRICE
+            price = {**PRICE, "notes": ["min 10 results"]} if ep == "/linkedin/noted" else PRICE
             return h.send_json(200, {"id": "insp1", "provider": body.get("provider"), "endpoint": ep, "method": "GET",
                                      "description": "desc", "input": schema, "price": price, "notes": ["be nice"],
                                      "tags": ["verified"], "hints": {"x": "curl ..."}})
@@ -135,57 +135,57 @@ class FakeMonid(_Server):
             ep = body.get("endpoint")
             base = {"runId": run_id, "provider": body.get("provider"), "endpoint": ep, "price": PRICE,
                     "createdAt": "2026-12-17T00:00:00Z"}
-            if ep == "/company/enrich":
+            if ep == "/linkedin/company/enrich":
                 return h.send_json(200, {**base, "status": "COMPLETED",
                                          "output": {"name": "Stripe", "employees": 8000, "echo": body.get("input")},
                                          "providerResponse": {"httpStatus": 200},
                                          "billing": {"actualCost": {"value": 3000, "unit": "MICRO_DOLLAR", "currency": "USD"},
                                                      "reportedCost": {"value": 3000, "unit": "MICRO_DOLLAR", "currency": "USD"}},
                                          "billedUnits": 1})
-            if ep == "/missing":
+            if ep == "/linkedin/missing":
                 return h.send_json(404, {**base, "status": "COMPLETED", "output": None,
                                          "providerResponse": {"httpStatus": 404, "error": {"message": "No match"}},
                                          "billing": {"actualCost": {"value": 0, "unit": "MICRO_DOLLAR", "currency": "USD"}},
                                          "billedUnits": 0})
-            if ep == "/expensive":
+            if ep == "/linkedin/expensive":
                 return h.send_json(400, {"code": 400, "errorCode": "MAX_COST_EXCEEDED",
                                          "message": "Estimated cost 0.5 exceeds maxCost 0.1"})
-            if ep == "/big":
+            if ep == "/linkedin/big":
                 items = [{"i": i, "text": "x" * 200} for i in range(200)]
                 return h.send_json(200, {**base, "status": "COMPLETED", "output": items,
                                          "providerResponse": {"httpStatus": 200},
                                          "cost": {"value": 0.05, "currency": "USD"}, "billedUnits": 200})
-            if ep == "/blocked":
+            if ep == "/linkedin/blocked":
                 return h.send_json(200, {**base, "status": "BLOCKED", "reason": "Workspace budget reached",
                                          "controls": [{"type": "budget"}]})
-            if ep == "/wrapped":
+            if ep == "/linkedin/wrapped":
                 items = [{"i": i, "text": "y" * 200} for i in range(100)]
                 return h.send_json(200, {**base, "status": "COMPLETED", "output": {"total": 100, "items": items},
                                          "providerResponse": {"httpStatus": 200}, "cost": {"value": 0.01}})
-            if ep == "/conflict":
+            if ep == "/linkedin/conflict":
                 return h.send_json(409, {"code": 409, "message": "Run conflict", "status": "CONFLICT"})
-            simple = {"/unicode": {"name": "Café 東京"}, "/exact-3000": "x" * 2998,
-                      "/exact-fit": ["a" * 26 for _ in range(101)],  # 100 items are exactly 3000 characters
-                      "/wrapped-small": {"total": 1000, "items": [{"i": i} for i in range(1000)]},
-                      "/cjk": [{"t": "中" * 100} for _ in range(20)]}
+            simple = {"/linkedin/unicode": {"name": "Café 東京"}, "/linkedin/exact-3000": "x" * 2998,
+                      "/linkedin/exact-fit": ["a" * 26 for _ in range(101)],  # 100 items are exactly 3000 characters
+                      "/linkedin/wrapped-small": {"total": 1000, "items": [{"i": i} for i in range(1000)]},
+                      "/linkedin/cjk": [{"t": "中" * 100} for _ in range(20)]}
             if ep in simple:
                 return h.send_json(200, {**base, "status": "COMPLETED", "output": simple[ep],
                                          "providerResponse": {"httpStatus": 200}, "cost": {"value": 0.001}})
-            if ep == "/provider-400":
+            if ep == "/linkedin/provider-400":
                 return h.send_json(400, {**base, "status": "COMPLETED", "output": None,
                                          "providerResponse": {"httpStatus": 400, "error": {"message": "bad input"}}})
-            if ep == "/many-small":
+            if ep == "/linkedin/many-small":
                 return h.send_json(200, {**base, "status": "COMPLETED", "output": [{"i": i} for i in range(1000)],
                                          "providerResponse": {"httpStatus": 200}, "cost": {"value": 0.01}})
-            if ep == "/one-huge":
+            if ep == "/linkedin/one-huge":
                 return h.send_json(200, {**base, "status": "COMPLETED", "output": [{"blob": "z" * 50000}],
                                          "providerResponse": {"httpStatus": 200}, "cost": {"value": 0.01}})
-            if ep == "/provider-error":
+            if ep == "/linkedin/provider-error":
                 return h.send_json(500, {**base, "status": "COMPLETED", "output": None,
                                          "providerResponse": {"httpStatus": 500, "error": {"message": "upstream down"}}})
-            if ep == "/stuck":
+            if ep == "/linkedin/stuck":
                 self.stuck.add(run_id)
-            if ep in ("/async", "/stuck"):
+            if ep in ("/linkedin/async", "/linkedin/stuck"):
                 self.async_polls[run_id] = 0
                 return h.send_json(202, {**base, "status": "READY"})
             return h.send_json(404, {"code": 404, "message": f"Unknown endpoint {ep}"})
@@ -194,7 +194,7 @@ class FakeMonid(_Server):
             if run_id not in self.async_polls:
                 return h.send_json(404, {"code": 404, "message": "Run not found"})
             self.async_polls[run_id] += 1
-            base = {"runId": run_id, "provider": "apify", "endpoint": "/async", "price": PRICE}
+            base = {"runId": run_id, "provider": "apify", "endpoint": "/linkedin/async", "price": PRICE}
             if self.async_polls[run_id] < 2 or run_id in self.stuck:
                 return h.send_json(200, {**base, "status": "RUNNING", "stoppable": True})
             return h.send_json(200, {**base, "status": "COMPLETED", "output": [{"title": "post 1"}, {"title": "post 2"}],

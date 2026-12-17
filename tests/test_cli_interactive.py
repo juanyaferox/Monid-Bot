@@ -106,12 +106,12 @@ class ChatTest(Session):
         self.assertIn("monid-bot install gemini", out)
 
     def test_paid_runs_show_session_spend(self):
-        args = json.dumps({"provider": "pdl", "endpoint": "/company/enrich"})
+        args = json.dumps({"provider": "pdl", "endpoint": "/linkedin/company/enrich"})
         _, out, err = self.run_cli("chat", inputs=["stripe?", "/spent"],
                                    env=self.env(FAKE_TOOL="monid_run", FAKE_ARGS=args))
         self.assertIn("Monid spent this session: $0.003 of $1.00", out)
-        self.assertIn("pdl /company/enrich", out)
-        self.assertIn("run pdl /company/enrich", err)
+        self.assertIn("pdl /linkedin/company/enrich", out)
+        self.assertIn("run pdl /linkedin/company/enrich", err)
 
 
 class SetupTest(Session):

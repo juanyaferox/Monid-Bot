@@ -63,20 +63,20 @@ class CliTest(unittest.TestCase):
             self.assertEqual(os.environ["KEEP"], "1")
 
     def test_ask_with_claude_end_to_end(self):
-        args = {"provider": "pdl", "endpoint": "/company/enrich", "input": {"queryParams": {"website": "stripe.com"}}}
+        args = {"provider": "pdl", "endpoint": "/linkedin/company/enrich", "input": {"queryParams": {"website": "stripe.com"}}}
         with FakeMonid() as monid:
             env = self.app_env(monid, FAKE_TOOL="monid_run", FAKE_ARGS=json.dumps(args),
                                FAKE_ANSWER="Stripe has about 8000 employees.")
             code, out, err = self.run_cli("--llm", "claude:haiku", "ask", "How", "big", "is", "Stripe?", env=env)
             self.assertEqual(code, 0, err)
             self.assertEqual(out.strip(), "Stripe has about 8000 employees.")
-            self.assertIn("run pdl /company/enrich", err)
+            self.assertIn("run pdl /linkedin/company/enrich", err)
             self.assertIn("COMPLETED", err)
             self.assertIn("Monid spent: $0.003", err)
             self.assertEqual(read_records(self.root / "record.jsonl")[0]["argv"][-1], "haiku")
             code, out, _ = self.run_cli("spent", env=env)
             self.assertEqual(code, 0)
-            self.assertIn("pdl /company/enrich", out)
+            self.assertIn("pdl /linkedin/company/enrich", out)
             self.assertIn("all time (1 runs): $0.003", out)
 
     def test_ask_with_gemini_and_cli_budget_flag(self):

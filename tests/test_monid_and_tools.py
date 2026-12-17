@@ -27,11 +27,11 @@ class MonidClientTest(unittest.TestCase):
         self.assertEqual(self.server.requests[-1]["body"], {"query": "company info", "limit": 40})
         self.client.discover("x", limit=0)
         self.assertEqual(self.server.requests[-1]["body"]["limit"], 1)
-        info = self.client.inspect("pdl", "/company/enrich")
+        info = self.client.inspect("pdl", "/linkedin/company/enrich")
         self.assertIn("queryParams", info["input"])
 
     def test_sync_run_sends_max_cost_and_idempotency_key(self):
-        run = self.client.run("pdl", "/company/enrich", {"queryParams": {"website": "stripe.com"}},
+        run = self.client.run("pdl", "/linkedin/company/enrich", {"queryParams": {"website": "stripe.com"}},
                               max_cost=0.1, idempotency_key="k1")
         self.assertEqual(run["status"], "COMPLETED")
         req = self.server.runs()[-1]
@@ -40,13 +40,13 @@ class MonidClientTest(unittest.TestCase):
         self.assertAlmostEqual(run_cost_usd(run), 0.003)
 
     def test_provider_404_is_a_run_not_an_error(self):
-        run = self.client.run("pdl", "/missing", {})
+        run = self.client.run("pdl", "/linkedin/missing", {})
         self.assertEqual(run["providerResponse"]["httpStatus"], 404)
         self.assertEqual(run_cost_usd(run), 0.0)
 
     def test_errors_raise_with_code(self):
         with self.assertRaises(MonidError) as ctx:
-            self.client.run("pdl", "/expensive", {}, max_cost=0.1)
+            self.client.run("pdl", "/linkedin/expensive", {}, max_cost=0.1)
         self.assertEqual(ctx.exception.status, 400)
         self.assertEqual(ctx.exception.error_code, "MAX_COST_EXCEEDED")
         with self.assertRaises(MonidError) as ctx:
@@ -54,7 +54,7 @@ class MonidClientTest(unittest.TestCase):
         self.assertEqual(ctx.exception.status, 401)
 
     def test_async_run_is_polled_to_completion(self):
-        run = self.client.run("apify", "/async", {"body": {"maxItems": 2}})
+        run = self.client.run("apify", "/linkedin/async", {"body": {"maxItems": 2}})
         self.assertEqual(run["status"], "READY")
         polls = []
         done = self.client.wait_for_run(run["runId"], timeout=5, on_poll=lambda r, t: polls.append(r["status"]))
@@ -63,7 +63,7 @@ class MonidClientTest(unittest.TestCase):
         self.assertAlmostEqual(run_cost_usd(done), 0.004)
 
     def test_waiting_backs_off_and_stops_at_the_timeout(self):
-        run = self.client.run("apify", "/stuck", {})
+        run = self.client.run("apify", "/linkedin/stuck", {})
         slept, polls = [], []
         self.client.sleep = slept.append
         last = self.client.wait_for_run(run["runId"], timeout=5, initial_interval=2,
@@ -128,10 +128,10 @@ class RetryTest(unittest.TestCase):
     def test_runs_are_retried_only_with_an_idempotency_key(self):
         self.server.failures["/v1/run"] = [(503, {"Retry-After": "0"})]
         with self.assertRaises(MonidError) as ctx:
-            self.client.run("pdl", "/company/enrich")
+            self.client.run("pdl", "/linkedin/company/enrich")
         self.assertEqual(ctx.exception.status, 503)
         self.server.failures["/v1/run"] = [(503, {"Retry-After": "0"})]
-        self.assertEqual(self.client.run("pdl", "/company/enrich", idempotency_key="k")["status"], "COMPLETED")
+        self.assertEqual(self.client.run("pdl", "/linkedin/company/enrich", idempotency_key="k")["status"], "COMPLETED")
 
     def test_requests_time_out(self):
         self.server.delays["/v1/discover"] = 1.0
@@ -142,7 +142,7 @@ class RetryTest(unittest.TestCase):
 
     def test_an_error_body_with_a_status_field_is_still_an_error(self):
         with self.assertRaises(MonidError) as ctx:
-            self.client.run("pdl", "/conflict")
+            self.client.run("pdl", "/linkedin/conflict")
         self.assertEqual((ctx.exception.status, ctx.exception.message), (409, "Run conflict"))
 
     def test_errors_carry_the_request_id(self):
@@ -205,34 +205,34 @@ class ToolboxTest(unittest.TestCase):
         return json.loads(text), is_error
 
     def test_flat_input_goes_where_the_schema_says(self):
-        self.call("monid_inspect", {"provider": "pdl", "endpoint": "/company/enrich"})
-        result, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich",
+        self.call("monid_inspect", {"provider": "pdl", "endpoint": "/linkedin/company/enrich"})
+        result, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/linkedin/company/enrich",
                                               "input": {"website": "stripe.com"}})
         self.assertFalse(err)
         self.assertEqual(result["output"]["echo"], {"queryParams": {"website": "stripe.com"}})
         self.assertEqual(self.server.runs()[-1]["headers"]["idempotency-key"], "monid-bot:s1:c1")
 
     def test_json_string_input_is_accepted(self):
-        result, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich",
+        result, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/linkedin/company/enrich",
                                               "input": json.dumps({"queryParams": {"website": "x.com"}})})
         self.assertFalse(err)
         self.assertEqual(result["output"]["echo"], {"queryParams": {"website": "x.com"}})
 
     def test_budget_caps_max_cost_and_blocks_when_spent(self):
-        self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich", "max_cost_usd": 0.05})
+        self.call("monid_run", {"provider": "pdl", "endpoint": "/linkedin/company/enrich", "max_cost_usd": 0.05})
         self.assertEqual(self.server.runs()[-1]["body"]["maxCost"], 0.05)
         self.assertAlmostEqual(self.tb.spent, 0.003)
         self.tb.ledger.record({"session": "s1", "costUsd": 0.147})  # 0.05 left of 0.20
-        self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich"}, "c2")
+        self.call("monid_run", {"provider": "pdl", "endpoint": "/linkedin/company/enrich"}, "c2")
         self.assertEqual(self.server.runs()[-1]["body"]["maxCost"], 0.05)
         self.tb.ledger.record({"session": "s1", "costUsd": 0.05})
         self.tb.ledger.record({"session": "someone-else", "costUsd": 9})  # other sessions don't count
-        result, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich"}, "c3")
+        result, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/linkedin/company/enrich"}, "c3")
         self.assertTrue(err)
         self.assertIn("budget", result["error"])
 
     def test_get_run_does_not_charge_twice(self):
-        first, _ = self.call("monid_run", {"provider": "apify", "endpoint": "/async"})
+        first, _ = self.call("monid_run", {"provider": "apify", "endpoint": "/linkedin/async"})
         again, _ = self.call("monid_get_run", {"run_id": first["runId"]})
         self.assertEqual(again["status"], "COMPLETED")
         self.assertEqual(again["costUsd"], 0.004)
@@ -240,7 +240,7 @@ class ToolboxTest(unittest.TestCase):
         self.assertEqual(len(self.tb.ledger.entries()), 1)
 
     def test_async_run_waits_and_tracks_cost(self):
-        result, err = self.call("monid_run", {"provider": "apify", "endpoint": "/async", "input": {"body": {"maxItems": 2}}})
+        result, err = self.call("monid_run", {"provider": "apify", "endpoint": "/linkedin/async", "input": {"body": {"maxItems": 2}}})
         self.assertFalse(err)
         self.assertEqual(result["status"], "COMPLETED")
         self.assertEqual(len(result["output"]), 2)
@@ -248,7 +248,7 @@ class ToolboxTest(unittest.TestCase):
         self.assertIn("run_poll", self.events)
 
     def test_big_output_is_trimmed_and_saved(self):
-        result, _ = self.call("monid_run", {"provider": "x", "endpoint": "/big"})
+        result, _ = self.call("monid_run", {"provider": "x", "endpoint": "/linkedin/big"})
         self.assertTrue(result["outputTruncated"])
         self.assertEqual(result["outputItemsTotal"], 200)
         self.assertLess(len(json.dumps(result["output"])), 3100)
@@ -256,14 +256,14 @@ class ToolboxTest(unittest.TestCase):
         self.assertEqual(len(saved["output"]), 200)
 
     def test_provider_miss_suggests_another_endpoint(self):
-        result, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/missing"})
+        result, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/linkedin/missing"})
         self.assertFalse(err)
         self.assertEqual(result["providerHttpStatus"], 404)
         self.assertIn("another endpoint", result["note"])
         self.assertEqual(result["costUsd"], 0)
 
     def test_monid_errors_become_tool_errors(self):
-        result, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/expensive"})
+        result, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/linkedin/expensive"})
         self.assertTrue(err)
         self.assertEqual(result["errorCode"], "MAX_COST_EXCEEDED")
 
@@ -273,18 +273,18 @@ class ToolboxTest(unittest.TestCase):
         self.assertNotIn("hints", json.dumps(result))
 
     def test_blocked_and_provider_failures_are_explained(self):
-        blocked, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/blocked"})
+        blocked, err = self.call("monid_run", {"provider": "pdl", "endpoint": "/linkedin/blocked"})
         self.assertFalse(err)
         self.assertEqual((blocked["status"], blocked["reason"], blocked["costUsd"]),
                          ("BLOCKED", "Workspace budget reached", 0))
         self.assertNotIn("fullOutputSavedTo", blocked)
-        failed, _ = self.call("monid_run", {"provider": "pdl", "endpoint": "/provider-error"}, "c2")
+        failed, _ = self.call("monid_run", {"provider": "pdl", "endpoint": "/linkedin/provider-error"}, "c2")
         self.assertEqual(failed["providerHttpStatus"], 500)
         self.assertIn("upstream down", failed["providerError"])
         self.assertIn("another endpoint", failed["note"])
 
     def test_wrapped_lists_and_huge_items_are_trimmed(self):
-        wrapped, _ = self.call("monid_run", {"provider": "x", "endpoint": "/wrapped"})
+        wrapped, _ = self.call("monid_run", {"provider": "x", "endpoint": "/linkedin/wrapped"})
         self.assertEqual(wrapped["output"]["total"], 100)
         self.assertLess(len(wrapped["output"]["items"]), 100)
         self.assertEqual(wrapped["outputItemsTotal"], 100)
@@ -293,36 +293,36 @@ class ToolboxTest(unittest.TestCase):
         items = wrapped["output"]["items"]
         bigger = {**wrapped["output"], "items": items + [{"i": len(items), "text": "y" * 200}]}
         self.assertGreater(len(json.dumps(bigger)), 3000)  # as many items as fit
-        huge, _ = self.call("monid_run", {"provider": "x", "endpoint": "/one-huge"}, "c2")
+        huge, _ = self.call("monid_run", {"provider": "x", "endpoint": "/linkedin/one-huge"}, "c2")
         self.assertTrue(huge["outputTruncated"])
         self.assertTrue(huge["output"].endswith(" ...[truncated]"))
         self.assertEqual(len(huge["output"]), 3000 + len(" ...[truncated]"))
         self.assertNotIn("outputItemsTotal", huge)
 
     def test_trimmed_output_fits_the_limit_and_keeps_all_that_fit(self):
-        result, _ = self.call("monid_run", {"provider": "x", "endpoint": "/many-small"})
+        result, _ = self.call("monid_run", {"provider": "x", "endpoint": "/linkedin/many-small"})
         kept = result["output"]
         self.assertLessEqual(len(json.dumps(kept, ensure_ascii=False)), 3000)
         self.assertGreater(len(json.dumps(kept + [{"i": len(kept)}], ensure_ascii=False)), 3000)
         self.assertEqual(kept[:3], [{"i": 0}, {"i": 1}, {"i": 2}])
 
     def test_exact_fits_keep_every_item_that_fits(self):
-        exact, _ = self.call("monid_run", {"provider": "x", "endpoint": "/exact-fit"})
+        exact, _ = self.call("monid_run", {"provider": "x", "endpoint": "/linkedin/exact-fit"})
         self.assertEqual((len(exact["output"]), exact["outputItemsTotal"]), (100, 101))
         self.assertEqual(len(json.dumps(exact["output"])), 3000)
-        wrapped, _ = self.call("monid_run", {"provider": "x", "endpoint": "/wrapped-small"}, "c2")
+        wrapped, _ = self.call("monid_run", {"provider": "x", "endpoint": "/linkedin/wrapped-small"}, "c2")
         items = wrapped["output"]["items"]
         self.assertLessEqual(len(json.dumps(wrapped["output"])), 3000)
         self.assertGreater(len(json.dumps({**wrapped["output"], "items": items + [{"i": len(items)}]})), 3000)
 
     def test_every_run_output_is_saved(self):
-        first, _ = self.call("monid_run", {"provider": "x", "endpoint": "/unicode"})
-        second, _ = self.call("monid_run", {"provider": "x", "endpoint": "/cjk"}, "c2")
+        first, _ = self.call("monid_run", {"provider": "x", "endpoint": "/linkedin/unicode"})
+        second, _ = self.call("monid_run", {"provider": "x", "endpoint": "/linkedin/cjk"}, "c2")
         self.assertTrue(Path(first["fullOutputSavedTo"]).is_file())
         self.assertTrue(Path(second["fullOutputSavedTo"]).is_file())
 
     def test_input_shapes(self):
-        run = lambda inp, cid: self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich", "input": inp}, cid)
+        run = lambda inp, cid: self.call("monid_run", {"provider": "pdl", "endpoint": "/linkedin/company/enrich", "input": inp}, cid)
         result, _ = run({"queryParams": {"a": 1}, "website": "x.com"}, "c1")  # mixed, schema not inspected yet
         self.assertEqual(result["output"]["echo"], {"queryParams": {"a": 1}, "body": {"website": "x.com"}})
         result, _ = run({"body": {}, "queryParams": None, "pathParams": {"id": 7}}, "c2")  # empty parts dropped
@@ -340,44 +340,44 @@ class ToolboxTest(unittest.TestCase):
         self.assertEqual(result, {"error": "Unknown tool 'monid_delete_everything'."})
 
     def test_inspect_shows_schema_price_notes_and_how_to_call(self):
-        plain, _ = self.call("monid_inspect", {"provider": "pdl", "endpoint": "/company/enrich"})
+        plain, _ = self.call("monid_inspect", {"provider": "pdl", "endpoint": "/linkedin/company/enrich"})
         self.assertEqual(plain["input"], {"queryParams": {"type": "object", "properties": {"website": {"type": "string"}}}})
         self.assertEqual(plain["howToCall"], 'Call monid_run with input={"queryParams": {...}}')
         self.assertEqual(plain["notes"], ["be nice"])
         self.assertNotIn("priceNotes", plain)
-        noted, _ = self.call("monid_inspect", {"provider": "pdl", "endpoint": "/noted"})
+        noted, _ = self.call("monid_inspect", {"provider": "pdl", "endpoint": "/linkedin/noted"})
         self.assertEqual(noted["priceNotes"], ["min 10 results"])
 
     def test_inspect_cuts_huge_schemas(self):
-        huge, _ = self.call("monid_inspect", {"provider": "x", "endpoint": "/huge-schema"})
+        huge, _ = self.call("monid_inspect", {"provider": "x", "endpoint": "/linkedin/huge-schema"})
         self.assertTrue(huge["input"].endswith("... [schema truncated]"))
         self.assertEqual(len(huge["input"]), 10000 + len("... [schema truncated]"))
-        exact, _ = self.call("monid_inspect", {"provider": "x", "endpoint": "/exact-schema"})
+        exact, _ = self.call("monid_inspect", {"provider": "x", "endpoint": "/linkedin/exact-schema"})
         self.assertEqual(exact["input"], {"x": "a" * 9991})
 
     def test_zero_cap_means_free_runs_only(self):
-        self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich", "max_cost_usd": 0})
+        self.call("monid_run", {"provider": "pdl", "endpoint": "/linkedin/company/enrich", "max_cost_usd": 0})
         self.assertEqual(self.server.runs()[-1]["body"]["maxCost"], 0)
 
     def test_successful_runs_have_no_note_and_small_outputs_stay_whole(self):
-        result, _ = self.call("monid_run", {"provider": "pdl", "endpoint": "/company/enrich"})
+        result, _ = self.call("monid_run", {"provider": "pdl", "endpoint": "/linkedin/company/enrich"})
         for key in ("note", "outputTruncated", "outputItemsTotal"):
             self.assertNotIn(key, result)
-        exact, _ = self.call("monid_run", {"provider": "x", "endpoint": "/exact-3000"}, "c2")  # JSON of exactly 3000
+        exact, _ = self.call("monid_run", {"provider": "x", "endpoint": "/linkedin/exact-3000"}, "c2")  # JSON of exactly 3000
         self.assertEqual(exact["output"], "x" * 2998)
         self.assertNotIn("outputTruncated", exact)
 
     def test_provider_400_is_a_miss(self):
-        result, _ = self.call("monid_run", {"provider": "pdl", "endpoint": "/provider-400"})
+        result, _ = self.call("monid_run", {"provider": "pdl", "endpoint": "/linkedin/provider-400"})
         self.assertEqual(result["note"], tools.NO_DATA_NOTE)
         self.assertEqual(result["costUsd"], 0)
 
     def test_non_english_text_stays_readable_and_counts_as_characters(self):
-        text, _ = self.tb.execute("monid_run", {"provider": "x", "endpoint": "/unicode"}, "c1")
+        text, _ = self.tb.execute("monid_run", {"provider": "x", "endpoint": "/linkedin/unicode"}, "c1")
         self.assertIn("Café 東京", text)
         saved = json.loads(text)["fullOutputSavedTo"]
         self.assertIn("Café 東京", Path(saved).read_text(encoding="utf-8"))
-        cjk, _ = self.call("monid_run", {"provider": "x", "endpoint": "/cjk"}, "c2")  # ~2200 characters
+        cjk, _ = self.call("monid_run", {"provider": "x", "endpoint": "/linkedin/cjk"}, "c2")  # ~2200 characters
         self.assertEqual(len(cjk["output"]), 20)
         self.assertNotIn("outputTruncated", cjk)
 

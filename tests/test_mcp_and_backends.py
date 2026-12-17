@@ -91,7 +91,7 @@ class McpServerTest(Env):
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "rm_rf", "arguments": {}}},
             {"jsonrpc": "2.0", "id": 3, "method": "no/such"},
             {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
-             "params": {"name": "monid_run", "arguments": {"provider": "pdl", "endpoint": "/expensive"}}},
+             "params": {"name": "monid_run", "arguments": {"provider": "pdl", "endpoint": "/linkedin/expensive"}}},
         )
         by_id = {r["id"]: r for r in replies}
         self.assertEqual(by_id[1]["result"]["protocolVersion"], "2025-11-25")
@@ -115,7 +115,7 @@ class McpServerTest(Env):
         self.monid.delays["/v1/run"] = 0.5
         replies = self.serve(
             {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-             "params": {"name": "monid_run", "arguments": {"provider": "pdl", "endpoint": "/company/enrich"}}},
+             "params": {"name": "monid_run", "arguments": {"provider": "pdl", "endpoint": "/linkedin/company/enrich"}}},
             {"jsonrpc": "2.0", "id": 2, "method": "ping"},
         )
         self.assertEqual([r["id"] for r in replies], [2, 1])
@@ -129,7 +129,7 @@ class McpServerTest(Env):
         client = MonidClient(GOOD_KEY, self.monid.url)
         for prefix in ("a-", "b-"):
             tb = MonidToolbox(client, self.settings, session_id="s", call_prefix=prefix)
-            tb.execute("monid_run", {"provider": "pdl", "endpoint": "/company/enrich"}, "2")
+            tb.execute("monid_run", {"provider": "pdl", "endpoint": "/linkedin/company/enrich"}, "2")
         keys = [r["headers"]["idempotency-key"] for r in self.monid.runs()]
         self.assertEqual(keys, ["monid-bot:s:a-2", "monid-bot:s:b-2"])
 
@@ -173,7 +173,7 @@ class BackendTest(Env):
 
     def test_paid_run_through_claude_is_charged_to_the_bot_session(self):
         os.environ["FAKE_TOOL"] = "monid_run"
-        os.environ["FAKE_ARGS"] = json.dumps({"provider": "pdl", "endpoint": "/company/enrich",
+        os.environ["FAKE_ARGS"] = json.dumps({"provider": "pdl", "endpoint": "/linkedin/company/enrich",
                                               "input": {"queryParams": {"website": "stripe.com"}}})
         self.backend("claude").ask("how big is stripe?")
         ledger = Ledger(self.runs / "ledger.jsonl")
