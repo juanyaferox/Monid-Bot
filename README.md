@@ -11,9 +11,27 @@ $ monid-bot ask "Which Monid endpoints can get Google Maps reviews for a busines
 ...
 ```
 
-## How it works
+## Just open the folder and ask
 
-The bot doesn't call any model API. It runs the AI apps you're already signed into, in headless mode:
+The simplest way to use it: open this folder in **Claude Code** or **Antigravity** and say what you want. No commands, no approvals.
+
+```bash
+cd ~/dev/projects/monid-bot
+claude        # or: agy    (or open the folder in T3 Code / the Antigravity app)
+> Compare the 5 best-rated 27-inch 4K monitors on Amazon under $400 and save a CSV
+```
+
+The agent uses Monid on its own and saves files to `results/`. What makes that work:
+
+- **Instructions:** `AGENTS.md` tells the agent to do data tasks itself with Monid; `CLAUDE.md` imports it for Claude Code, and Antigravity reads it directly.
+- **Claude Code:** `.mcp.json` starts the Monid server (`monid-bot mcp`), and `.claude/settings.json` pre-approves that server, its tools, and writing to `results/`.
+- **Antigravity:** `monid-bot install gemini` registers the server globally and adds the `mcp(monid/*)` allow rule to `~/.gemini/antigravity-cli/settings.json`, so it doesn't ask before each call.
+
+The spending caps below still apply to every run. Each chat session gets its own budget.
+
+## How the CLI works
+
+The `monid-bot` command doesn't call any model API either. It runs the AI apps you're already signed into, in headless mode:
 
 | `--llm` | App | Signed in with |
 |---|---|---|

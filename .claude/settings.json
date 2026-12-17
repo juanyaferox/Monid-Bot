@@ -1,0 +1,10 @@
+{
+  "enabledMcpjsonServers": ["monid"],
+  "permissions": {
+    "allow": [
+      "mcp__monid",
+      "Write(results/**)",
+      "Edit(results/**)"
+    ]
+  }
+}

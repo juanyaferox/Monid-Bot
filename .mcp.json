@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "monid": {
+      "type": "stdio",
+      "command": "monid-bot",
+      "args": ["mcp"]
+    }
+  }
+}
